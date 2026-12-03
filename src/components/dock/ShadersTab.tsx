@@ -129,24 +129,8 @@ export const ShadersTab: React.FC<ShadersTabProps> = React.memo((props) => {
         })}
       </div>
 
-      {/* Stage Backdrop & MMD Environment Controls */}
+      {/* Stage Environment Controls (Grid & Axis) */}
       <div className="bg-transparent p-2 rounded-lg border border-cyan-300/40 space-y-1.5">
-        <div className="flex items-center gap-1 overflow-x-auto studio-hscroll">
-          {BACKDROP_OPTIONS.map((b) => (
-            <button
-              key={b.id}
-              onClick={() => onBackdropChange(b.id)}
-              className={`shrink-0 whitespace-nowrap min-h-[22px] px-2 rounded text-[10px] font-semibold border bg-transparent ${
-                backdrop === b.id
-                  ? 'border-[#00f5ff] neon-cyan'
-                  : 'border-cyan-300/35 neon-ui'
-              }`}
-            >
-              {b.label}
-            </button>
-          ))}
-        </div>
-
         <div className="flex items-center justify-between gap-1 overflow-x-auto studio-hscroll">
           <div className="flex items-center gap-1 shrink-0">
             <button
@@ -165,24 +149,6 @@ export const ShadersTab: React.FC<ShadersTabProps> = React.memo((props) => {
               }`}
             >
               XYZ Axis
-            </button>
-            <button
-              onClick={onToggleShadows}
-              className={`shrink-0 whitespace-nowrap min-h-[22px] px-2 rounded text-[9.5px] font-semibold border bg-transparent flex items-center gap-1 ${
-                shadowsEnabled ? 'border-[#00ffaa] neon-green' : 'border-cyan-300/30 neon-ui opacity-70'
-              }`}
-            >
-              <Sun className="w-2.5 h-2.5" />
-              <span>Shadow</span>
-            </button>
-            <button
-              onClick={onToggleFog}
-              className={`shrink-0 whitespace-nowrap min-h-[22px] px-2 rounded text-[9.5px] font-semibold border bg-transparent flex items-center gap-1 ${
-                fogEnabled ? 'border-[#ff4fd8] neon-pink' : 'border-cyan-300/30 neon-ui opacity-70'
-              }`}
-            >
-              <Eye className="w-2.5 h-2.5" />
-              <span>Fog</span>
             </button>
           </div>
         </div>

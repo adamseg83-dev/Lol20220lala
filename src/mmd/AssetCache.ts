@@ -9,7 +9,7 @@ const USER_SETTINGS_STORE = 'user_settings';
 export interface StoredAssetPayload {
   id: string;
   name: string;
-  kind: 'model' | 'motion' | 'audio';
+  kind: 'model' | 'motion' | 'audio' | 'stage';
   mimeType: string;
   buffer?: ArrayBuffer;
   blob?: Blob;

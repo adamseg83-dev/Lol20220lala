@@ -33,6 +33,7 @@ import {
   CachedAssetEntry,
   CameraCreatorMode,
   CameraKeyframeCurve,
+  CameraParentBone,
   CameraPreset,
   CameraPresetConfig,
   CameraViewMode,
@@ -59,11 +60,14 @@ import {
   VideoExportQuality,
   ZZZCustomPreset,
   ZZZPhysicsConfig,
+  ShadersPlusConfig,
+  StageSettings,
 } from '../types';
 import { SimpleCameraRecipe } from '../mmd/CameraPresets';
 import { ImportTab } from './dock/ImportTab';
 import { PhysicsTab } from './dock/PhysicsTab';
 import { ShadersTab } from './dock/ShadersTab';
+import { ShadersPlusTab } from './dock/ShadersPlusTab';
 import { EditorTab } from './dock/EditorTab';
 import { UiTab } from './dock/UiTab';
 import { ExportTab } from './dock/ExportTab';
@@ -123,6 +127,14 @@ export interface StudioDockProps {
   onToggleAutoOrbit360: () => void;
   onSelectCameraPreset: (preset: CameraPreset) => void;
   onResetCamera: () => void;
+  canUndoCamera: boolean;
+  canRedoCamera: boolean;
+  onUndoCamera: () => void;
+  onRedoCamera: () => void;
+  cameraParentBone: CameraParentBone;
+  cameraParentFollowRot: boolean;
+  onCameraParentBoneChange: (bone: CameraParentBone) => void;
+  onToggleCameraParentFollowRot: () => void;
 
   // Audio & LipSync
   audioTrack: ImportedAudioTrack | null;
@@ -180,10 +192,15 @@ export interface StudioDockProps {
 
   activeBuiltinModel: 'aria_idol' | 'luna_cyber' | 'custom';
   onSelectBuiltinModel: (v: 'aria_idol' | 'luna_cyber') => void;
+  stageSettings: StageSettings;
+  activeStageInfo: { id: string; name: string; vertexCount: number; triangleCount: number; visible: boolean } | null;
+  onSelectBuiltinStage: (preset: 'cyber_arena' | 'idol_concert') => void;
+  onClearStage: () => void;
+  onStageSettingsChange: (next: StageSettings) => void;
   activeVMD: ParsedVMD | null;
   onSelectBuiltinVMD: (preset: BuiltinMotionPreset) => void;
   onClearVMD: () => void;
-  onUploadFiles: (files: FileList | File[]) => void;
+  onUploadFiles: (files: FileList | File[], target?: 'model' | 'stage') => void;
   importStatus: string;
   cachedAssets: CachedAssetEntry[];
   onLoadCachedAsset: (entry: CachedAssetEntry) => void;
@@ -282,6 +299,9 @@ export interface StudioDockProps {
   showFloatingPause: boolean;
   onToggleFloatingPause: () => void;
   onResetFloatingPausePos: () => void;
+  shadersPlus: ShadersPlusConfig;
+  onShadersPlusChange: (next: ShadersPlusConfig) => void;
+  onResetShadersPlus: () => void;
 }
 
 function formatTime(sec: number): string {
@@ -295,6 +315,7 @@ const TAB_ITEMS: { id: DockTab; label: string; icon: React.ReactNode }[] = [
   { id: 'import', label: 'Import', icon: <FolderOpen className="w-3.5 h-3.5" /> },
   { id: 'physics', label: 'Physics', icon: <Sparkles className="w-3.5 h-3.5" /> },
   { id: 'shaders', label: 'Shaders', icon: <Layers className="w-3.5 h-3.5" /> },
+  { id: 'shaders_plus', label: 'Shaders++', icon: <Sparkles className="w-3.5 h-3.5" /> },
   { id: 'editor', label: 'Editor', icon: <User className="w-3.5 h-3.5" /> },
   { id: 'ui', label: 'UI', icon: <Palette className="w-3.5 h-3.5" /> },
   { id: 'export', label: 'Export', icon: <Download className="w-3.5 h-3.5" /> },
@@ -356,6 +377,14 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
     onToggleAutoOrbit360,
     onSelectCameraPreset,
     onResetCamera,
+    canUndoCamera,
+    canRedoCamera,
+    onUndoCamera,
+    onRedoCamera,
+    cameraParentBone,
+    cameraParentFollowRot,
+    onCameraParentBoneChange,
+    onToggleCameraParentFollowRot,
     audioTrack,
     audioMuted,
     onToggleMute,
@@ -393,6 +422,11 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
     onRestoreAllParts,
     activeBuiltinModel,
     onSelectBuiltinModel,
+    stageSettings,
+    activeStageInfo,
+    onSelectBuiltinStage,
+    onClearStage,
+    onStageSettingsChange,
     activeVMD,
     onSelectBuiltinVMD,
     onClearVMD,
@@ -483,6 +517,9 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
     showFloatingPause,
     onToggleFloatingPause,
     onResetFloatingPausePos,
+    shadersPlus,
+    onShadersPlusChange,
+    onResetShadersPlus,
   } = props;
 
   const [uiScale, setUiScale] = useState<number>(0.7);
@@ -492,6 +529,7 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
     import: activeTab === 'import',
     physics: activeTab === 'physics',
     shaders: activeTab === 'shaders',
+    shaders_plus: activeTab === 'shaders_plus',
     editor: activeTab === 'editor',
     ui: activeTab === 'ui',
     export: activeTab === 'export',
@@ -818,6 +856,11 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
                 onUploadFiles={onUploadFiles}
                 onSelectBuiltinModel={onSelectBuiltinModel}
                 onAddBuiltinModel={onAddBuiltinModel}
+                stageSettings={stageSettings}
+                activeStageInfo={activeStageInfo}
+                onSelectBuiltinStage={onSelectBuiltinStage}
+                onClearStage={onClearStage}
+                onStageSettingsChange={onStageSettingsChange}
                 onSelectBuiltinVMD={onSelectBuiltinVMD}
                 onClearVMD={onClearVMD}
                 onSelectCharacter={onSelectCharacter}
@@ -881,6 +924,18 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
                 onToggleAxes={onToggleAxes}
                 onToggleShadows={onToggleShadows}
                 onToggleFog={onToggleFog}
+              />
+            </div>
+          )}
+
+          {visitedTabs.shaders_plus && (
+            <div className={activeTab === 'shaders_plus' ? 'block dock-tab-panel' : 'hidden'}>
+              <ShadersPlusTab
+                config={shadersPlus}
+                onChange={onShadersPlusChange}
+                onReset={onResetShadersPlus}
+                locked={shaderControlsLocked}
+                onToggleLock={toggleShaderLock}
               />
             </div>
           )}
@@ -966,6 +1021,14 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
                 onToggleAutoOrbit360={onToggleAutoOrbit360}
                 onSelectCameraPreset={onSelectCameraPreset}
                 onResetCamera={onResetCamera}
+                canUndoCamera={canUndoCamera}
+                canRedoCamera={canRedoCamera}
+                onUndoCamera={onUndoCamera}
+                onRedoCamera={onRedoCamera}
+                cameraParentBone={cameraParentBone}
+                cameraParentFollowRot={cameraParentFollowRot}
+                onCameraParentBoneChange={onCameraParentBoneChange}
+                onToggleCameraParentFollowRot={onToggleCameraParentFollowRot}
                 onApplyPosePreset={onApplyPosePreset}
                 onMirrorPose={onMirrorPose}
                 onCopyPose={onCopyPose}

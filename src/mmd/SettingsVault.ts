@@ -18,6 +18,13 @@ import {
   VideoExportQuality,
   ZZZCustomPreset,
   ZZZPhysicsConfig,
+  ShadersPlusConfig,
+  ShadersPlusLayerConfig,
+  PostProcessTarget,
+  cloneDefaultShadersPlusConfig,
+  DEFAULT_SHADERS_PLUS_LAYER_CONFIG,
+  DEFAULT_STAGE_SETTINGS,
+  StageSettings,
 } from '../types';
 import { loadUserVaultRecord, saveUserVaultRecord } from './AssetCache';
 import {
@@ -289,12 +296,102 @@ const VALID_DOCK_TABS = new Set<DockTab>([
   'import',
   'physics',
   'shaders',
+  'shaders_plus',
+  'fps_boost',
   'editor',
   'ui',
   'export',
 ]);
 
-export const STUDIO_SETTINGS_SCHEMA_VERSION = 4;
+export const STUDIO_SETTINGS_SCHEMA_VERSION = 5;
+
+function sanitizeLayerPost(
+  raw: Partial<ShadersPlusLayerConfig> | undefined,
+  fallback: ShadersPlusLayerConfig
+): ShadersPlusLayerConfig {
+  if (!raw || typeof raw !== 'object') return { ...fallback };
+  return {
+    bloomEnabled: typeof raw.bloomEnabled === 'boolean' ? raw.bloomEnabled : fallback.bloomEnabled,
+    bloomStrength: clampNum(raw.bloomStrength, 0.1, 4.5, fallback.bloomStrength),
+    bloomRadius: clampNum(raw.bloomRadius, 0.05, 1.5, fallback.bloomRadius),
+    bloomThreshold: clampNum(raw.bloomThreshold, 0.02, 1.0, fallback.bloomThreshold),
+    motionBlurEnabled: typeof raw.motionBlurEnabled === 'boolean' ? raw.motionBlurEnabled : fallback.motionBlurEnabled,
+    motionBlurAmount: clampNum(raw.motionBlurAmount, 0.1, 1.5, fallback.motionBlurAmount),
+  };
+}
+
+interface LegacyShadersPlusShape {
+  bloomEnabled?: boolean;
+  bloomStrength?: number;
+  bloomRadius?: number;
+  bloomThreshold?: number;
+  bloomTarget?: PostProcessTarget;
+  motionBlurEnabled?: boolean;
+  motionBlurAmount?: number;
+  motionBlurTarget?: PostProcessTarget;
+}
+
+function sanitizeShadersPlus(
+  raw: (Partial<ShadersPlusConfig> & LegacyShadersPlusShape) | undefined,
+  fallback: ShadersPlusConfig
+): ShadersPlusConfig {
+  if (!raw || typeof raw !== 'object') {
+    return { models: { ...fallback.models }, stage: { ...fallback.stage } };
+  }
+  if (raw.models || raw.stage) {
+    return {
+      models: sanitizeLayerPost(raw.models, fallback.models),
+      stage: sanitizeLayerPost(raw.stage, fallback.stage),
+    };
+  }
+  // Migrate legacy single-config saves seamlessly into models & stage
+  const legacyBloomTarget = raw.bloomTarget ?? 'all';
+  const legacyBlurTarget = raw.motionBlurTarget ?? 'all';
+  const baseBloom = Boolean(raw.bloomEnabled);
+  const baseBlur = Boolean(raw.motionBlurEnabled);
+  const strength = clampNum(raw.bloomStrength, 0.1, 4.5, DEFAULT_SHADERS_PLUS_LAYER_CONFIG.bloomStrength);
+  const radius = clampNum(raw.bloomRadius, 0.05, 1.5, DEFAULT_SHADERS_PLUS_LAYER_CONFIG.bloomRadius);
+  const threshold = clampNum(raw.bloomThreshold, 0.02, 1.0, DEFAULT_SHADERS_PLUS_LAYER_CONFIG.bloomThreshold);
+  const blurAmt = clampNum(raw.motionBlurAmount, 0.1, 1.5, DEFAULT_SHADERS_PLUS_LAYER_CONFIG.motionBlurAmount);
+  return {
+    models: {
+      bloomEnabled: baseBloom && (legacyBloomTarget === 'all' || legacyBloomTarget === 'models'),
+      bloomStrength: strength,
+      bloomRadius: radius,
+      bloomThreshold: threshold,
+      motionBlurEnabled: baseBlur && (legacyBlurTarget === 'all' || legacyBlurTarget === 'models'),
+      motionBlurAmount: blurAmt,
+    },
+    stage: {
+      bloomEnabled: baseBloom && (legacyBloomTarget === 'all' || legacyBloomTarget === 'stage'),
+      bloomStrength: strength,
+      bloomRadius: radius,
+      bloomThreshold: threshold,
+      motionBlurEnabled: baseBlur && (legacyBlurTarget === 'all' || legacyBlurTarget === 'stage'),
+      motionBlurAmount: blurAmt,
+    },
+  };
+}
+
+export function sanitizeStageSettings(
+  raw: Partial<StageSettings> | undefined,
+  fallback: StageSettings = DEFAULT_STAGE_SETTINGS
+): StageSettings {
+  if (!raw || typeof raw !== 'object') return { ...fallback };
+  return {
+    activeStageId: typeof raw.activeStageId === 'string' ? raw.activeStageId : fallback.activeStageId,
+    stageName: typeof raw.stageName === 'string' ? raw.stageName : fallback.stageName,
+    visible: typeof raw.visible === 'boolean' ? raw.visible : fallback.visible,
+    posX: clampNum(raw.posX, -50, 50, fallback.posX),
+    posY: clampNum(raw.posY, -50, 50, fallback.posY),
+    posZ: clampNum(raw.posZ, -50, 50, fallback.posZ),
+    rotationY: clampNum(raw.rotationY, -180, 180, fallback.rotationY),
+    scale: clampNum(raw.scale, 0.05, 10.0, fallback.scale),
+    hideDefaultFloor: typeof raw.hideDefaultFloor === 'boolean' ? raw.hideDefaultFloor : fallback.hideDefaultFloor,
+    hideDefaultGrid: typeof raw.hideDefaultGrid === 'boolean' ? raw.hideDefaultGrid : fallback.hideDefaultGrid,
+    stageShadows: typeof raw.stageShadows === 'boolean' ? raw.stageShadows : fallback.stageShadows,
+  };
+}
 
 export function createDefaultStudioAppSettings(): StudioAppSettings {
   return {
@@ -316,6 +413,7 @@ export function createDefaultStudioAppSettings(): StudioAppSettings {
     cameraPresets: loadSavedCameraPresets(),
     camKeyframes: [],
     perfMode: 'helio_60fps',
+    maxDprFpsLock: 40,
     audioVolume: 0.85,
     audioMuted: false,
     audioOffset: 0,
@@ -332,6 +430,8 @@ export function createDefaultStudioAppSettings(): StudioAppSettings {
     playbackSpeed: 1.0,
     loopPlayback: true,
     uiSettings: { ...DEFAULT_UI_HUD_SETTINGS },
+    shadersPlus: cloneDefaultShadersPlusConfig(),
+    stageSettings: { ...DEFAULT_STAGE_SETTINGS },
   };
 }
 
@@ -436,6 +536,10 @@ export function normalizeStudioAppSettings(
     cameraPresets,
     camKeyframes,
     perfMode,
+    maxDprFpsLock:
+      raw.maxDprFpsLock === 0
+        ? 0
+        : Math.round(clampNum(raw.maxDprFpsLock, 15, 60, fallback.maxDprFpsLock ?? 40)),
     audioVolume: clampNum(raw.audioVolume, 0, 1, fallback.audioVolume),
     audioMuted: typeof raw.audioMuted === 'boolean' ? raw.audioMuted : fallback.audioMuted,
     audioOffset: clampNum(raw.audioOffset, -0.5, 0.5, fallback.audioOffset),
@@ -460,6 +564,8 @@ export function normalizeStudioAppSettings(
     loopPlayback:
       typeof raw.loopPlayback === 'boolean' ? raw.loopPlayback : (fallback.loopPlayback ?? true),
     uiSettings: sanitizeUiHudSettings(raw.uiSettings, fallback.uiSettings),
+    shadersPlus: sanitizeShadersPlus(raw.shadersPlus, fallback.shadersPlus),
+    stageSettings: sanitizeStageSettings(raw.stageSettings, fallback.stageSettings),
   };
 }
 

@@ -8,6 +8,7 @@ import {
   CachedAssetEntry,
   CameraCreatorMode,
   CameraKeyframeCurve,
+  CameraParentBone,
   CameraPreset,
   CameraPresetConfig,
   CameraViewMode,
@@ -39,6 +40,10 @@ import {
   VideoExportQuality,
   ZZZCustomPreset,
   ZZZPhysicsConfig,
+  ShadersPlusConfig,
+  DEFAULT_SHADERS_PLUS_CONFIG,
+  StageSettings,
+  DEFAULT_STAGE_SETTINGS,
 } from './types';
 import { DEFAULT_UI_HUD_SETTINGS, stopUiRgbLoop, syncUiThemeEffects } from './mmd/UiTheme';
 import { MMDStageEngine } from './mmd/MMDStageEngine';
@@ -136,6 +141,10 @@ export default function App() {
     () => initialStudioRef.current!.camKeyframes
   );
   const [autoOrbit360, setAutoOrbit360] = useState(() => initialStudioRef.current!.autoOrbit360);
+  const [canUndoCamera, setCanUndoCamera] = useState(false);
+  const [canRedoCamera, setCanRedoCamera] = useState(false);
+  const [cameraParentBone, setCameraParentBone] = useState<CameraParentBone>('off');
+  const [cameraParentFollowRot, setCameraParentFollowRot] = useState(true);
 
   // Multi-Model Cast, Interaction Mode & Motion state
   const [model, setModel] = useState<LoadedMMDModel | null>(null);
@@ -145,6 +154,16 @@ export default function App() {
   const [stageInteractionMode, setStageInteractionMode] = useState<StageInteractionMode>('jiggle');
   const [modelParts, setModelParts] = useState<ModelPartInfo[]>([]);
   const [activeBuiltinModel, setActiveBuiltinModel] = useState<'aria_idol' | 'luna_cyber' | 'custom'>('aria_idol');
+  const [stageSettings, setStageSettings] = useState<StageSettings>(
+    () => initialStudioRef.current!.stageSettings ?? { ...DEFAULT_STAGE_SETTINGS }
+  );
+  const [activeStageInfo, setActiveStageInfo] = useState<{
+    id: string;
+    name: string;
+    vertexCount: number;
+    triangleCount: number;
+    visible: boolean;
+  } | null>(null);
   const [activeVMD, setActiveVMD] = useState<ParsedVMD | null>(null);
   const [importStatus, setImportStatus] = useState('');
   const [cachedAssets, setCachedAssets] = useState<CachedAssetEntry[]>([]);
@@ -247,6 +266,9 @@ export default function App() {
   const [showFreeViewHud, setShowFreeViewHud] = useState(() => initialStudioRef.current!.showFreeViewHud);
   const [showFloatingPause, setShowFloatingPause] = useState(() => initialStudioRef.current!.showFloatingPause);
   const [uiSettings, setUiSettings] = useState<UiHudSettings>(() => initialStudioRef.current!.uiSettings);
+  const [shadersPlus, setShadersPlusState] = useState<ShadersPlusConfig>(
+    () => initialStudioRef.current!.shadersPlus ?? { ...DEFAULT_SHADERS_PLUS_CONFIG }
+  );
   const [pauseResetTrigger, setPauseResetTrigger] = useState(0);
   const [exportStatus, setExportStatus] = useState('');
 
@@ -354,6 +376,15 @@ export default function App() {
         }
       },
 
+      onCameraHistoryChange: (undoAvail, redoAvail, fov, camMode) => {
+        setCanUndoCamera(undoAvail);
+        setCanRedoCamera(redoAvail);
+        if (typeof fov === 'number') setCameraFov(Math.round(fov));
+        if (camMode) setCameraMode(camMode);
+      },
+      onStageChanged: (info) => {
+        setActiveStageInfo(info);
+      },
       onContextLost: (lost) => setContextLost(lost),
     });
 
@@ -370,10 +401,11 @@ export default function App() {
     engine.setShadowsEnabled(s0.shadowsEnabled);
     engine.setFogEnabled(s0.fogEnabled);
     engine.setPhysicsFrozen(s0.physicsFrozen);
-    engine.setCameraFov(s0.cameraFov);
+    engine.setCameraFov(s0.cameraFov, true);
     engine.setCameraFollowActive(s0.followActiveChar);
     engine.setAutoCenterMode(s0.autoCenterMode);
     engine.setAutoOrbit360(s0.autoOrbit360);
+    engine.setShadersPlus(s0.shadersPlus ?? { ...DEFAULT_SHADERS_PLUS_CONFIG });
     engine.setPerformanceMode(s0.perfMode);
     engine.setEyeTracking(s0.eyeTracking);
     engine.setAutoBlink(s0.autoBlink);
@@ -381,6 +413,25 @@ export default function App() {
     engine.setAudioOffset(s0.audioOffset);
     engine.playbackSpeed = s0.playbackSpeed ?? 1.0;
     engine.setLoopPlayback(s0.loopPlayback ?? true);
+    const s0Stage = s0.stageSettings ?? { ...DEFAULT_STAGE_SETTINGS };
+    if (s0Stage.activeStageId === 'builtin_cyber_arena') {
+      engine.loadBuiltinStage('cyber_arena');
+      engine.updateStageSettings(s0Stage);
+    } else if (s0Stage.activeStageId === 'builtin_idol_stage') {
+      engine.loadBuiltinStage('idol_concert');
+      engine.updateStageSettings(s0Stage);
+    } else {
+      engine.updateStageSettings(s0Stage);
+      if (s0Stage.activeStageId?.startsWith('stage_')) {
+        getCachedAsset(s0Stage.activeStageId).then(async (payload) => {
+          if (!payload || payload.kind !== 'stage' || !payload.buffer || !engineRef.current) return;
+          const texMap = await decodeTexturesFromCache(payload.textures || []);
+          if (!engineRef.current) return;
+          engineRef.current.loadBinaryStage(payload.buffer, payload.name, texMap, s0Stage.activeStageId!);
+          engineRef.current.updateStageSettings(s0Stage);
+        });
+      }
+    }
     audioSyncManager.setVolume(s0.audioVolume);
     audioSyncManager.setMuted(s0.audioMuted);
     audioSyncManager.setProceduralBeatEnabled(s0.studioBeatEnabled);
@@ -452,6 +503,8 @@ export default function App() {
       if (typeof restoredStudio.playbackSpeed === 'number') setPlaybackSpeed(restoredStudio.playbackSpeed);
       if (typeof restoredStudio.loopPlayback === 'boolean') setLoopPlayback(restoredStudio.loopPlayback);
       setUiSettings(restoredStudio.uiSettings);
+      setShadersPlusState(restoredStudio.shadersPlus);
+      setStageSettings(restoredStudio.stageSettings);
 
       audioSyncManager.setVolume(restoredStudio.audioVolume);
       audioSyncManager.setMuted(restoredStudio.audioMuted);
@@ -475,6 +528,7 @@ export default function App() {
         eng.setAutoCenterMode(restoredStudio.autoCenterMode);
         eng.setAutoOrbit360(restoredStudio.autoOrbit360);
         eng.setCameraPresetConfigs(restoredStudio.cameraPresets);
+        eng.setShadersPlus(restoredStudio.shadersPlus);
         eng.setPerformanceMode(restoredStudio.perfMode);
         eng.setEyeTracking(restoredStudio.eyeTracking);
         eng.setAutoBlink(restoredStudio.autoBlink);
@@ -482,6 +536,17 @@ export default function App() {
         eng.setAudioOffset(restoredStudio.audioOffset);
         eng.playbackSpeed = restoredStudio.playbackSpeed ?? 1.0;
         eng.setLoopPlayback(restoredStudio.loopPlayback ?? true);
+        const stCfg = restoredStudio.stageSettings;
+        if (stCfg.activeStageId !== eng.stageSettings.activeStageId) {
+          if (stCfg.activeStageId === 'builtin_cyber_arena') {
+            eng.loadBuiltinStage('cyber_arena');
+          } else if (stCfg.activeStageId === 'builtin_idol_stage') {
+            eng.loadBuiltinStage('idol_concert');
+          } else if (!stCfg.activeStageId) {
+            eng.clearStage();
+          }
+        }
+        eng.updateStageSettings(stCfg);
       }
     });
 
@@ -532,6 +597,8 @@ export default function App() {
       playbackSpeed,
       loopPlayback,
       uiSettings,
+      shadersPlus,
+      stageSettings,
     };
     persistStudioAppSettings(snapshot, false);
   }, [
@@ -559,11 +626,13 @@ export default function App() {
     playbackSpeed,
     shaderId,
     shaderSettings,
+    shadersPlus,
     shadowsEnabled,
     showAxes,
     showFloatingPause,
     showFreeViewHud,
     showGrid,
+    stageSettings,
     studioBeatEnabled,
     transparentSnapshot,
     uiSettings,
@@ -601,13 +670,13 @@ export default function App() {
   );
 
   const handleUploadFiles = useCallback(
-    async (files: FileList | File[], forceMode?: 'replace' | 'add') => {
+    async (files: FileList | File[], forceMode?: 'replace' | 'add', importTarget: 'model' | 'stage' = 'model') => {
       const engine = engineRef.current;
       if (!engine) return;
-      setImportStatus('Parsing MMD assets...');
+      setImportStatus(importTarget === 'stage' ? 'Parsing MMD stage...' : 'Parsing MMD assets...');
 
       try {
-        const res = await processImportedFiles(files);
+        const res = await processImportedFiles(files, importTarget);
         const loadMode = forceMode ?? importMode;
 
         if (res.modelFiles.length > 0) {
@@ -620,7 +689,13 @@ export default function App() {
           setActiveBuiltinModel('custom');
         }
 
-        if (res.vmdFiles.length > 0) {
+        if (res.stageFiles.length > 0) {
+          const sf = res.stageFiles[0];
+          engine.loadBinaryStage(sf.buffer, sf.name, sf.textures, sf.cacheId);
+          setStageSettings({ ...engine.stageSettings });
+        }
+
+        if (res.vmdFiles.length > 0 && importTarget !== 'stage') {
           const primaryVMD = parseVMD(res.vmdFiles[0].buffer, res.vmdFiles[0].name);
           primaryVMD.cacheId = res.vmdFiles[0].cacheId;
           for (let i = 1; i < res.vmdFiles.length; i++) {
@@ -636,14 +711,41 @@ export default function App() {
               primaryVMD.duration = Math.max(primaryVMD.duration, extra.duration);
             }
           }
-          engine.setVMDMotion(primaryVMD);
-          engine.isPlaying = true;
-          setIsPlaying(true);
-          setActiveVMD(primaryVMD);
-          syncTimelineDOM(0, primaryVMD.duration);
-          if (primaryVMD.hasCamera) {
-            engine.setCameraMode('vmd');
-            setCameraMode('vmd');
+
+          // Never erase an active character dance with a camera-only or stage-prop VMD (no character bones)
+          const hasStageLoadedWithUpload = res.stageFiles.length > 0 && primaryVMD.boneFrames.size === 0;
+          if (!hasStageLoadedWithUpload) {
+            const curVmd = engine.activeVMD;
+            if (
+              primaryVMD.boneFrames.size === 0 &&
+              primaryVMD.hasCamera &&
+              curVmd &&
+              curVmd.boneFrames.size > 0
+            ) {
+              const mergedVmd: ParsedVMD = {
+                ...curVmd,
+                cameraFrames: primaryVMD.cameraFrames,
+                hasCamera: true,
+                duration: Math.max(curVmd.duration, primaryVMD.duration),
+              };
+              engine.setVMDMotion(mergedVmd);
+              engine.isPlaying = true;
+              setIsPlaying(true);
+              setActiveVMD(mergedVmd);
+              syncTimelineDOM(0, mergedVmd.duration);
+              engine.setCameraMode('vmd');
+              setCameraMode('vmd');
+            } else if (primaryVMD.boneFrames.size > 0 || primaryVMD.hasCamera) {
+              engine.setVMDMotion(primaryVMD);
+              engine.isPlaying = true;
+              setIsPlaying(true);
+              setActiveVMD(primaryVMD);
+              syncTimelineDOM(0, primaryVMD.duration);
+              if (primaryVMD.hasCamera) {
+                engine.setCameraMode('vmd');
+                setCameraMode('vmd');
+              }
+            }
           }
         }
 
@@ -736,6 +838,12 @@ export default function App() {
         setActiveBuiltinModel('custom');
         await tryAutoApplySavedForSlot(loaded.id);
         setImportStatus(`${mode === 'add' ? 'Added' : 'Loaded'} cached model: ${payload.name}`);
+      } else if (payload.kind === 'stage') {
+        if (!payload.buffer) return;
+        const texMap = await decodeTexturesFromCache(payload.textures || []);
+        engine.loadBinaryStage(payload.buffer, payload.name, texMap, entry.id);
+        setStageSettings({ ...engine.stageSettings });
+        setImportStatus(`Loaded cached stage: ${payload.name}`);
       } else if (payload.kind === 'motion') {
         if (!payload.buffer) return;
         const vmd = parseVMD(payload.buffer, payload.name);
@@ -1108,6 +1216,57 @@ export default function App() {
     setCameraMode(engineRef.current?.cameraMode || 'free360');
   }, []);
 
+  const handleUndoCamera = useCallback(() => {
+    const res = engineRef.current?.undoCamera();
+    if (res) {
+      setCameraFov(Math.round(res.fov));
+      setCameraMode(res.cameraMode);
+    }
+  }, []);
+
+  const handleRedoCamera = useCallback(() => {
+    const res = engineRef.current?.redoCamera();
+    if (res) {
+      setCameraFov(Math.round(res.fov));
+      setCameraMode(res.cameraMode);
+    }
+  }, []);
+
+  const handleCameraParentBoneChange = useCallback((bone: CameraParentBone) => {
+    setCameraParentBone(bone);
+    engineRef.current?.setCameraParentBone(bone);
+  }, []);
+
+  const handleToggleCameraParentFollowRot = useCallback(() => {
+    setCameraParentFollowRot((prev) => {
+      const next = !prev;
+      engineRef.current?.setCameraParentFollowRot(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const target = e.target as HTMLElement | null;
+      if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (engineRef.current?.canUndoCamera()) {
+          e.preventDefault();
+          handleUndoCamera();
+        }
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        if (engineRef.current?.canRedoCamera()) {
+          e.preventDefault();
+          handleRedoCamera();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndoCamera, handleRedoCamera]);
+
   const handlePhysicsEngineModeChange = useCallback(
     (mode: PhysicsEngineMode) => {
       setPhysicsEngineMode(mode);
@@ -1222,6 +1381,8 @@ export default function App() {
         playbackSpeed,
         loopPlayback,
         uiSettings,
+        shadersPlus,
+        stageSettings,
       },
     };
   }, [
@@ -1251,7 +1412,29 @@ export default function App() {
     showGrid,
     studioBeatEnabled,
     uiSettings,
+    shadersPlus,
+    stageSettings,
   ]);
+
+  const handleShadersPlusChange = useCallback(
+    (next: ShadersPlusConfig) => {
+      setShadersPlusState(next);
+      engineRef.current?.setShadersPlus(next);
+      const cur = buildCurrentFullBackup();
+      cur.studioSettings.shadersPlus = next;
+      persistStudioAppSettings(cur.studioSettings, false);
+    },
+    [buildCurrentFullBackup, shadersPlus]
+  );
+
+  const handleResetShadersPlus = useCallback(() => {
+    const def = { ...DEFAULT_SHADERS_PLUS_CONFIG };
+    setShadersPlusState(def);
+    engineRef.current?.setShadersPlus(def);
+    const cur = buildCurrentFullBackup();
+    cur.studioSettings.shadersPlus = def;
+    persistStudioAppSettings(cur.studioSettings, true);
+  }, [buildCurrentFullBackup]);
 
   const handleSaveAllSettingsNow = useCallback(() => {
     const full = buildCurrentFullBackup();
@@ -1335,6 +1518,8 @@ export default function App() {
         if (typeof s.playbackSpeed === 'number') setPlaybackSpeed(s.playbackSpeed);
         if (typeof s.loopPlayback === 'boolean') setLoopPlayback(s.loopPlayback);
         setUiSettings(s.uiSettings);
+        setShadersPlusState(s.shadersPlus);
+        setStageSettings(s.stageSettings);
 
         audioSyncManager.setVolume(s.audioVolume);
         audioSyncManager.setMuted(s.audioMuted);
@@ -1355,6 +1540,7 @@ export default function App() {
           eng.setAutoCenterMode(s.autoCenterMode);
           eng.setAutoOrbit360(s.autoOrbit360);
           eng.setCameraPresetConfigs(s.cameraPresets);
+          eng.setShadersPlus(s.shadersPlus);
           eng.setPerformanceMode(s.perfMode);
           eng.setEyeTracking(s.eyeTracking);
           eng.setAutoBlink(s.autoBlink);
@@ -1362,6 +1548,14 @@ export default function App() {
           eng.setAudioOffset(s.audioOffset);
           eng.playbackSpeed = s.playbackSpeed ?? 1.0;
           eng.setLoopPlayback(s.loopPlayback ?? true);
+          if (s.stageSettings.activeStageId === 'builtin_cyber_arena') {
+            eng.loadBuiltinStage('cyber_arena');
+          } else if (s.stageSettings.activeStageId === 'builtin_idol_stage') {
+            eng.loadBuiltinStage('idol_concert');
+          } else if (!s.stageSettings.activeStageId) {
+            eng.clearStage();
+          }
+          eng.updateStageSettings(s.stageSettings);
         }
       }
 
@@ -1745,7 +1939,33 @@ export default function App() {
     setActiveVMD(null);
   }, []);
 
-  const handleUploadDefault = useCallback((files: FileList | File[]) => handleUploadFiles(files), [handleUploadFiles]);
+  const handleUploadDefault = useCallback(
+    (files: FileList | File[], target?: 'model' | 'stage') => handleUploadFiles(files, undefined, target),
+    [handleUploadFiles]
+  );
+
+  const handleSelectBuiltinStage = useCallback((preset: 'cyber_arena' | 'idol_concert') => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.loadBuiltinStage(preset);
+    setStageSettings({ ...engine.stageSettings });
+    setImportStatus(`Loaded built-in stage: ${preset === 'cyber_arena' ? 'Cyber Arena' : 'Idol Concert'}`);
+  }, []);
+
+  const handleClearStage = useCallback(() => {
+    engineRef.current?.clearStage();
+    setStageSettings((prev) => ({
+      ...prev,
+      activeStageId: null,
+      stageName: null,
+    }));
+    setImportStatus('Cleared 3D stage.');
+  }, []);
+
+  const handleStageSettingsChange = useCallback((next: StageSettings) => {
+    setStageSettings(next);
+    engineRef.current?.updateStageSettings(next);
+  }, []);
 
   const handleTriggerImpulse = useCallback((target: TapJiggleZone) => {
     engineRef.current?.injectImpulseAll(target, 1.35);
@@ -1828,7 +2048,7 @@ export default function App() {
         <div className="fixed inset-0 z-40 bg-transparent border-2 border-dashed border-[#00f5ff] flex flex-col items-center justify-center pointer-events-none neon-ui">
           <FolderOpen className="w-12 h-12 neon-cyan mb-3" />
           <div className="font-display text-xl font-semibold neon-cyan">
-            Drop PMX / PMD, VMD Motion, Audio, or ZIP
+            Drop PMX / PMD, X Stage, VMD Motion, Audio, or ZIP
           </div>
           <div className="text-sm neon-ui mt-1">Instant offline loading with motion-aware jiggle physics</div>
         </div>
@@ -1843,9 +2063,9 @@ export default function App() {
       )}
 
       {/* Ultra-Compact Customisable Neon Top Bar */}
-      <header className="fixed top-0 left-0 right-0 z-20 h-9 px-1.5 sm:px-3.5 flex items-center justify-between gap-1 sm:gap-2 ui-header-surface border-b pointer-events-auto neon-ui">
+      <header className="fixed top-0 left-0 right-0 z-20 h-9 pl-1 pr-1.5 sm:pl-1.5 sm:pr-3 flex items-center justify-between gap-1 sm:gap-2 ui-header-surface border-b pointer-events-auto neon-ui">
         <div className="absolute bottom-0 left-0 right-0 h-[1.5px] neon-laser-bar pointer-events-none" />
-        <div className="flex items-center gap-1 sm:gap-2 min-w-0 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 shrink-0 mr-auto">
           <span className="font-display text-[11.5px] sm:text-sm font-semibold tracking-tight neon-cyan whitespace-nowrap shrink-0">
             MMD Studio
           </span>
@@ -1901,23 +2121,13 @@ export default function App() {
               Bones<span className="hidden sm:inline"> &amp; Lag</span>
             </button>
           )}
-          {!zenMode && (
-            <button
-              onClick={() => {
-                setActiveTab('import');
-                setDockCollapsed(false);
-              }}
-              className="min-h-[24px] px-1.5 sm:px-2 rounded bg-transparent border border-[#00f5ff]/85 text-[10.5px] sm:text-[11px] font-semibold neon-cyan whitespace-nowrap"
-            >
-              Import
-            </button>
-          )}
           <button
             onClick={() => setZenMode((z) => !z)}
+            title={zenMode ? 'Show UI controls' : 'Hide UI controls'}
             className="min-h-[24px] px-1.5 sm:px-2 rounded bg-transparent border border-[#ff4fd8]/85 text-[10.5px] sm:text-[11px] font-semibold neon-pink flex items-center gap-1 whitespace-nowrap"
           >
             {zenMode ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-            <span>{zenMode ? 'Show' : 'Zen'}</span>
+            <span>{zenMode ? 'Show' : 'Hide'}</span>
           </button>
         </div>
       </header>
@@ -2022,6 +2232,14 @@ export default function App() {
           onToggleAutoOrbit360={handleToggleAutoOrbit360}
           onSelectCameraPreset={handleSelectCameraPreset}
           onResetCamera={handleResetCamera}
+          canUndoCamera={canUndoCamera}
+          canRedoCamera={canRedoCamera}
+          onUndoCamera={handleUndoCamera}
+          onRedoCamera={handleRedoCamera}
+          cameraParentBone={cameraParentBone}
+          cameraParentFollowRot={cameraParentFollowRot}
+          onCameraParentBoneChange={handleCameraParentBoneChange}
+          onToggleCameraParentFollowRot={handleToggleCameraParentFollowRot}
           audioTrack={audioTrack}
           audioMuted={audioMuted}
           onToggleMute={handleToggleMute}
@@ -2059,6 +2277,11 @@ export default function App() {
           onRestoreAllParts={handleRestoreAllParts}
           activeBuiltinModel={activeBuiltinModel}
           onSelectBuiltinModel={handleSelectBuiltinModel}
+          stageSettings={stageSettings}
+          activeStageInfo={activeStageInfo}
+          onSelectBuiltinStage={handleSelectBuiltinStage}
+          onClearStage={handleClearStage}
+          onStageSettingsChange={handleStageSettingsChange}
           activeVMD={activeVMD}
           onSelectBuiltinVMD={handleSelectBuiltinVMD}
           onClearVMD={handleClearVMD}
@@ -2149,6 +2372,9 @@ export default function App() {
           showFloatingPause={showFloatingPause}
           onToggleFloatingPause={handleToggleFloatingPause}
           onResetFloatingPausePos={handleResetFloatingPausePos}
+          shadersPlus={shadersPlus}
+          onShadersPlusChange={handleShadersPlusChange}
+          onResetShadersPlus={handleResetShadersPlus}
         />
       )}
 

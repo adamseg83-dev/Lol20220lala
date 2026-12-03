@@ -1,13 +1,15 @@
-import React from 'react';
-import { Box, Copy, Eye, EyeOff, Music, Plus, RotateCcw, Trash2, Users, Video } from 'lucide-react';
+import React, { useState } from 'react';
+import { Box, Copy, Eye, EyeOff, Landmark, Music, Plus, RotateCcw, Trash2, Users, Video } from 'lucide-react';
 import {
   BuiltinMotionPreset,
   CachedAssetEntry,
   ImportedAudioTrack,
   ParsedVMD,
   SceneCharacterSummary,
+  StageSettings,
 } from '../../types';
 import { translateMMDName } from '../../mmd/AutoTranslator';
+import { SliderRow } from './SliderRow';
 
 export interface ImportTabProps {
   cast: SceneCharacterSummary[];
@@ -22,9 +24,14 @@ export interface ImportTabProps {
   importStatus: string;
   cachedAssets: CachedAssetEntry[];
   onImportModeChange: (mode: 'replace' | 'add') => void;
-  onUploadFiles: (files: FileList | File[]) => void;
+  onUploadFiles: (files: FileList | File[], target?: 'model' | 'stage') => void;
   onSelectBuiltinModel: (v: 'aria_idol' | 'luna_cyber') => void;
   onAddBuiltinModel: (v: 'aria_idol' | 'luna_cyber') => void;
+  stageSettings: StageSettings;
+  activeStageInfo: { id: string; name: string; vertexCount: number; triangleCount: number; visible: boolean } | null;
+  onSelectBuiltinStage: (preset: 'cyber_arena' | 'idol_concert') => void;
+  onClearStage: () => void;
+  onStageSettingsChange: (next: StageSettings) => void;
   onSelectBuiltinVMD: (preset: BuiltinMotionPreset) => void;
   onClearVMD: () => void;
   onSelectCharacter: (id: string) => void;
@@ -58,6 +65,11 @@ export const ImportTab: React.FC<ImportTabProps> = React.memo((props) => {
     onUploadFiles,
     onSelectBuiltinModel,
     onAddBuiltinModel,
+    stageSettings,
+    activeStageInfo,
+    onSelectBuiltinStage,
+    onClearStage,
+    onStageSettingsChange,
     onSelectBuiltinVMD,
     onClearVMD,
     onSelectCharacter,
@@ -73,6 +85,8 @@ export const ImportTab: React.FC<ImportTabProps> = React.memo((props) => {
     onLoadCachedAsset,
     onDeleteCachedAsset,
   } = props;
+
+  const [stageEditExpanded, setStageEditExpanded] = useState(false);
 
   return (
     <div className="flex flex-col gap-2">
@@ -127,6 +141,24 @@ export const ImportTab: React.FC<ImportTabProps> = React.memo((props) => {
           />
         </label>
 
+        <label className="w-full min-h-[30px] px-2.5 rounded-lg bg-transparent border border-[#00ffaa]/85 flex items-center justify-between gap-2 cursor-pointer text-[11px] font-semibold neon-green">
+          <span className="flex items-center gap-1.5">
+            <Landmark className="w-3.5 h-3.5 shrink-0" />
+            <span>Import Stage (.pmx / .x / .zip)</span>
+          </span>
+          <span className="text-[10px]">Browse</span>
+          <input
+            type="file"
+            multiple
+            accept=".pmx,.pmd,.x,.zip,.png,.jpg,.jpeg,.webp,.bmp,.tga"
+            onChange={(e) => {
+              if (e.target.files?.length) onUploadFiles(e.target.files, 'stage');
+              e.target.value = '';
+            }}
+            className="sr-only"
+          />
+        </label>
+
         <label className="w-full min-h-[30px] px-2.5 rounded-lg bg-transparent border border-[#ff4fd8]/85 flex items-center justify-between gap-2 cursor-pointer text-[11px] font-semibold neon-pink">
           <span className="flex items-center gap-1.5">
             <Video className="w-3.5 h-3.5 shrink-0" />
@@ -161,6 +193,185 @@ export const ImportTab: React.FC<ImportTabProps> = React.memo((props) => {
             className="sr-only"
           />
         </label>
+      </div>
+
+      {/* 3D Stages Section */}
+      <div className="bg-transparent p-2 rounded-lg border border-[#00ffaa]/45 space-y-1.5">
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1 text-[10.5px] font-semibold neon-green min-w-0">
+            <Landmark className="w-3 h-3 shrink-0" />
+            <span className="truncate">
+              {activeStageInfo ? activeStageInfo.name : '3D Stage: Default Floor'}
+            </span>
+          </div>
+          {activeStageInfo && (
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                onClick={() => onStageSettingsChange({ ...stageSettings, visible: !stageSettings.visible })}
+                title={stageSettings.visible ? 'Hide stage' : 'Show stage'}
+                className="p-0.5 neon-green bg-transparent"
+              >
+                {stageSettings.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 opacity-50" />}
+              </button>
+              <button
+                onClick={() => setStageEditExpanded((v) => !v)}
+                className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border bg-transparent ${
+                  stageEditExpanded ? 'border-[#00ffaa] neon-green' : 'border-cyan-300/40 neon-ui'
+                }`}
+              >
+                Adjust
+              </button>
+              <button
+                onClick={onClearStage}
+                title="Remove stage"
+                className="p-0.5 neon-pink bg-transparent"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-3 gap-1">
+          <button
+            onClick={() => onSelectBuiltinStage('cyber_arena')}
+            className={`min-h-[26px] px-1.5 rounded text-[10px] font-semibold truncate border bg-transparent ${
+              activeStageInfo?.id === 'builtin_cyber_arena'
+                ? 'border-[#00ffaa] neon-green'
+                : 'border-cyan-300/35 neon-ui'
+            }`}
+          >
+            Cyber Arena
+          </button>
+          <button
+            onClick={() => onSelectBuiltinStage('idol_concert')}
+            className={`min-h-[26px] px-1.5 rounded text-[10px] font-semibold truncate border bg-transparent ${
+              activeStageInfo?.id === 'builtin_idol_stage'
+                ? 'border-[#00ffaa] neon-green'
+                : 'border-cyan-300/35 neon-ui'
+            }`}
+          >
+            Idol Concert
+          </button>
+          <button
+            onClick={onClearStage}
+            disabled={!activeStageInfo}
+            className={`min-h-[26px] px-1.5 rounded text-[10px] font-semibold truncate border bg-transparent ${
+              !activeStageInfo
+                ? 'border-[#00ffaa]/60 neon-green opacity-65'
+                : 'border-cyan-300/35 neon-ui hover:border-[#ff4fd8]'
+            }`}
+          >
+            No Stage
+          </button>
+        </div>
+
+        {activeStageInfo && stageEditExpanded && (
+          <div className="space-y-1.5 pt-1.5 border-t border-[#00ffaa]/30">
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                onClick={() =>
+                  onStageSettingsChange({ ...stageSettings, hideDefaultFloor: !stageSettings.hideDefaultFloor })
+                }
+                className={`px-2 py-0.5 rounded text-[9.5px] font-semibold border bg-transparent ${
+                  stageSettings.hideDefaultFloor ? 'border-[#00ffaa] neon-green' : 'border-cyan-300/35 neon-ui'
+                }`}
+              >
+                {stageSettings.hideDefaultFloor ? 'Hide Studio Floor' : 'Show Studio Floor'}
+              </button>
+              <button
+                onClick={() =>
+                  onStageSettingsChange({ ...stageSettings, hideDefaultGrid: !stageSettings.hideDefaultGrid })
+                }
+                className={`px-2 py-0.5 rounded text-[9.5px] font-semibold border bg-transparent ${
+                  stageSettings.hideDefaultGrid ? 'border-[#00ffaa] neon-green' : 'border-cyan-300/35 neon-ui'
+                }`}
+              >
+                {stageSettings.hideDefaultGrid ? 'Hide Grid' : 'Show Grid'}
+              </button>
+              <button
+                onClick={() =>
+                  onStageSettingsChange({ ...stageSettings, stageShadows: !stageSettings.stageShadows })
+                }
+                className={`px-2 py-0.5 rounded text-[9.5px] font-semibold border bg-transparent ${
+                  stageSettings.stageShadows ? 'border-[#00ffaa] neon-green' : 'border-cyan-300/35 neon-ui'
+                }`}
+              >
+                Shadows
+              </button>
+              <button
+                onClick={() =>
+                  onStageSettingsChange({
+                    ...stageSettings,
+                    posX: 0,
+                    posY: 0,
+                    posZ: 0,
+                    rotationY: 0,
+                    scale: 1.0,
+                  })
+                }
+                className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold border border-[#00f5ff]/60 neon-cyan bg-transparent flex items-center gap-0.5 ml-auto"
+                title="Reset Stage Transform"
+              >
+                <RotateCcw className="w-2.5 h-2.5" />
+                <span>Reset</span>
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              <SliderRow
+                label="Scale"
+                value={stageSettings.scale}
+                defaultValue={1.0}
+                min={0.05}
+                max={5.0}
+                step={0.05}
+                unit="x"
+                onChange={(v) => onStageSettingsChange({ ...stageSettings, scale: v })}
+              />
+              <SliderRow
+                label="Height Y"
+                value={stageSettings.posY}
+                defaultValue={0}
+                min={-5.0}
+                max={5.0}
+                step={0.05}
+                unit="m"
+                onChange={(v) => onStageSettingsChange({ ...stageSettings, posY: v })}
+              />
+              <SliderRow
+                label="Rotate Y"
+                value={stageSettings.rotationY}
+                defaultValue={0}
+                min={-180}
+                max={180}
+                step={5}
+                unit="°"
+                onChange={(v) => onStageSettingsChange({ ...stageSettings, rotationY: v })}
+              />
+              <SliderRow
+                label="Offset X"
+                value={stageSettings.posX}
+                defaultValue={0}
+                min={-10}
+                max={10}
+                step={0.1}
+                unit="m"
+                onChange={(v) => onStageSettingsChange({ ...stageSettings, posX: v })}
+              />
+              <SliderRow
+                label="Offset Z"
+                value={stageSettings.posZ}
+                defaultValue={0}
+                min={-10}
+                max={10}
+                step={0.1}
+                unit="m"
+                onChange={(v) => onStageSettingsChange({ ...stageSettings, posZ: v })}
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Built-In Studio Models List */}

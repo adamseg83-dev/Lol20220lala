@@ -408,13 +408,13 @@ function buildFragmentKernel(shaderId: ShaderId): string {
       mediump vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
       mediump vec3 irradiance = mix(vec3(0.032, 0.040, 0.062), vec3(0.13, 0.15, 0.19), vHemiMix);
       mediump vec3 envRefl = mmdStudioEnv(reflect(-V, N), effRough);
-      mediump vec3 fresnelIBL = mmdFresnel(NdotV, F0);
+      mediump vec3 fresnelIBL = mmdFresnel(NdotV, F0) * mix(0.24, 1.0 - effRough * 0.54, edgeSoft);
       mediump float cav = mmdCavityAO(N, NdotV, uAoStrength);
 
       mediump vec3 directDiff = kD * albedo * (clNdotL * 0.88) * uKeyLightColor;
       mediump vec3 indirectDiff = kD * albedo * irradiance * cav;
       mediump vec3 indirectSpec = envRefl * fresnelIBL * (0.34 + uGlossiness * 0.36) * cav;
-      mediump vec3 rim = uKeyLightColor * pow(1.0 - NdotV, 3.4) * uRimIntensity * 0.28;
+      mediump vec3 rim = uKeyLightColor * pow(1.0 - NdotV, 3.4) * uRimIntensity * 0.28 * rimMask;
 
       mediump vec3 col = (directDiff + directSpec * uKeyLightColor + indirectDiff + indirectSpec + rim) * uExposure;
     `;
@@ -430,7 +430,7 @@ function buildFragmentKernel(shaderId: ShaderId): string {
 
       // Mounted co-axial chest/camera light along V (H_cam = V => NdotH_cam = NdotV)
       mediump float beamCone = pow(NdotV, 2.0) * uBodycamBeam;
-      mediump float Fbeam = mmdFresnel(NdotV, vec3(0.042)).r;
+      mediump float Fbeam = mmdFresnel(NdotV, vec3(0.042)).r * mix(0.26, 1.0 - beamRough * 0.45, edgeSoft);
       mediump float beamSpec = mmdGGX(NdotV, beamRough) * Fbeam * (0.24 * uSpecularIntensity * uBodycamBeam);
 
       // Directional key light + tactile micro-Fresnel environment reflection (sharpens eyes, hair, leather, fabric)
@@ -443,7 +443,7 @@ function buildFragmentKernel(shaderId: ShaderId): string {
       mediump vec3 ambCol = mix(vec3(0.024, 0.028, 0.036), vec3(0.095, 0.105, 0.122), vHemiMix);
       mediump vec3 keyCol = uKeyLightColor * (clNdotL * 0.94);
       mediump vec3 beamCol = vec3(0.98, 0.99, 1.02) * (beamCone * 0.56);
-      mediump vec3 rim = vec3(0.76, 0.84, 0.94) * pow(1.0 - NdotV, 3.6) * uRimIntensity * 0.26;
+      mediump vec3 rim = vec3(0.76, 0.84, 0.94) * pow(1.0 - NdotV, 3.6) * uRimIntensity * 0.26 * rimMask;
 
       mediump vec3 col = (albedo * (keyCol + beamCol + ambCol) * cav + uKeyLightColor * dirSpec + vec3(0.98, 0.99, 1.02) * beamSpec + envSheen + rim) * uExposure;
 
@@ -480,9 +480,9 @@ function buildFragmentKernel(shaderId: ShaderId): string {
 
       mediump vec3 refl = reflect(-V, N);
       mediump vec3 coatEnv = mmdStudioEnv(refl, coatRough);
-      mediump float Fview = mmdFresnel(NdotV, vec3(0.04)).r * coatStrength;
+      mediump float Fview = mmdFresnel(NdotV, vec3(0.04)).r * coatStrength * mix(0.28, 1.0, edgeSoft);
       mediump vec3 coatRefl = coatEnv * Fview * 0.72;
-      mediump vec3 rim = vec3(0.78, 0.94, 1.0) * pow(1.0 - NdotV, 3.6) * uRimIntensity * 0.42 * coatStrength;
+      mediump vec3 rim = vec3(0.78, 0.94, 1.0) * pow(1.0 - NdotV, 3.6) * uRimIntensity * 0.42 * coatStrength * rimMask;
 
       mediump vec3 wetBase = baseDiff * (1.0 - Fview * 0.52) + baseDiff * albedo * 0.16 * coatStrength;
       mediump vec3 col = (wetBase + albedo * baseSpec + uKeyLightColor * coatDirect + coatRefl + rim) * uExposure;
@@ -509,12 +509,12 @@ function buildFragmentKernel(shaderId: ShaderId): string {
       mediump vec3 totalGI = (skyGI + floorGI) * cav;
 
       mediump vec3 envRefl = mmdStudioEnv(reflect(-V, N), effRough);
-      mediump vec3 fresnelIBL = mmdFresnel(NdotV, F0);
+      mediump vec3 fresnelIBL = mmdFresnel(NdotV, F0) * mix(0.24, 1.0 - effRough * 0.50, edgeSoft);
       mediump vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
 
       mediump vec3 direct = kD * albedo * (clNdotL * 0.92) * uKeyLightColor + (D * Vis) * F * (1.3 * uSpecularIntensity) * uKeyLightColor * clNdotL;
       mediump vec3 indirect = kD * albedo * totalGI + envRefl * fresnelIBL * (0.40 + uGlossiness * 0.42) * cav;
-      mediump vec3 rim = mix(vec3(0.55, 0.88, 1.0), uKeyLightColor, 0.35) * pow(1.0 - NdotV, 3.2) * uRimIntensity * 0.34;
+      mediump vec3 rim = mix(vec3(0.55, 0.88, 1.0), uKeyLightColor, 0.35) * pow(1.0 - NdotV, 3.2) * uRimIntensity * 0.34 * rimMask;
 
       mediump vec3 col = (direct + indirect + rim) * uExposure;
     `;
@@ -538,7 +538,7 @@ function buildFragmentKernel(shaderId: ShaderId): string {
       vec3 metalTint = mix(vec3(1.0), albedo * 1.16, uMetallic * 0.78);
       vec3 pbrMix = albedo * (0.20 + 0.92 * wrap) * mix(vec3(1.0), studioEnv, 0.32 + uMetallic * 0.45);
       float fresnel = (1.0 - NdotV) * (1.0 - NdotV) * (1.0 - NdotV);
-      vec3 rim = metalTint * fresnel * (0.22 + uRimIntensity * 0.78);
+      vec3 rim = metalTint * fresnel * (0.22 + uRimIntensity * 0.78) * rimMask;
       vec3 col = pbrMix + metalTint * spec + rim;
     `;
   }
@@ -582,7 +582,7 @@ function buildFragmentKernel(shaderId: ShaderId): string {
       float ndh2 = NdotH * NdotH;
       float softSpec = smoothstep(0.45, 0.85, aniso) * (ndh2 * ndh2 * ndh2) * 0.24 * uAnimeHairSpec * uSpecularIntensity;
       float invNV = 1.0 - NdotV;
-      vec3 animeRim = vec3(1.0, 0.90, 0.92) * pow(invNV, 3.0) * uRimIntensity * 0.34;
+      vec3 animeRim = vec3(1.0, 0.90, 0.92) * pow(invNV, 3.0) * uRimIntensity * 0.34 * rimMask;
 
       vec3 col = animeBase + albedo * hemiLift + vec3(1.0, 0.97, 0.95) * softSpec + animeRim;
     `;
@@ -590,12 +590,13 @@ function buildFragmentKernel(shaderId: ShaderId): string {
 
   // Default: DLSS5 Shader (crisp micro-edge clarity + deep studio fill)
   return `
+    float dlssEdgeFade = smoothstep(0.05, 0.28, NdotV);
     float lumaAl = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-    float lumaGrad = abs(dFdx(lumaAl)) + abs(dFdy(lumaAl));
-    float edgeSharp = clamp(lumaGrad * 4.5, 0.0, 0.26) * uDlssSharpness;
-    vec3 sharpAlbedo = max(vec3(0.0), albedo * (1.0 + edgeSharp - 0.12 * edgeSharp) + (albedo - vec3(lumaAl - 0.5 * lumaGrad)) * (0.24 * uDlssSharpness));
+    float lumaGrad = (abs(dFdx(lumaAl)) + abs(dFdy(lumaAl))) * dlssEdgeFade;
+    float edgeSharp = clamp(lumaGrad * 3.8, 0.0, 0.22) * uDlssSharpness;
+    vec3 sharpAlbedo = max(vec3(0.0), albedo * (1.0 + edgeSharp - 0.12 * edgeSharp) + (albedo - vec3(lumaAl - 0.5 * lumaGrad)) * (0.22 * uDlssSharpness * dlssEdgeFade));
 
-    float normCurv = clamp(abs(dFdx(N.x)) + abs(dFdy(N.y)) * 1.6, 0.0, 0.38);
+    float normCurv = clamp(length(fwidth(N)) * 0.65, 0.0, 0.34) * dlssEdgeFade;
     float wrapDiff = clamp((NdotL + 0.18) * 0.84745, 0.0, 1.0);
     float shadowCurve = pow(wrapDiff, mix(0.88, 1.32, clamp(uDlssClarity * 0.65, 0.0, 1.0)));
 
@@ -604,7 +605,7 @@ function buildFragmentKernel(shaderId: ShaderId): string {
     vec3 sssTint = vec3(0.90, 0.26, 0.16) * termGlow * uDlssSkinGlow * 0.24;
     vec3 studioFill = mix(vec3(0.032, 0.040, 0.058), vec3(0.10, 0.115, 0.145), vHemiMix);
 
-    float specSharp = mmdGGX(NdotH, max(0.065, rough * 0.60)) * 0.034;
+    float specSharp = mmdGGX(NdotH, max(0.075, rough * 0.60)) * 0.034;
     float nh4 = NdotH * NdotH * NdotH * NdotH;
     float nh16 = nh4 * nh4 * nh4 * nh4;
     float specSheen = nh16 * (NdotH * NdotH) * 0.075;
@@ -612,7 +613,7 @@ function buildFragmentKernel(shaderId: ShaderId): string {
 
     float cavity = mix(0.76, 1.0, pow(NdotV, 0.34)) * (1.0 - normCurv * 0.22 * uDlssClarity);
     float fresnel = (1.0 - NdotV) * (1.0 - NdotV) * (1.0 - NdotV);
-    vec3 dlssRim = vec3(0.72, 0.88, 1.0) * fresnel * uRimIntensity * (0.30 + 0.20 * uDlssClarity);
+    vec3 dlssRim = vec3(0.72, 0.88, 1.0) * fresnel * uRimIntensity * (0.30 + 0.20 * uDlssClarity) * rimMask;
 
     vec3 col = sharpAlbedo * (studioFill + uKeyLightColor * shadowCurve * 0.82 + sssTint) * cavity;
     col += uKeyLightColor * dlssSpec + dlssRim;
@@ -649,7 +650,7 @@ export function createMMDShaderMaterial(
   }
 
   mat.userData.shaderId = 'ue5_pbr' as ShaderId;
-  mat.customProgramCacheKey = () => `mmd-opt-v15-${(mat.userData.shaderId as ShaderId) || 'ue5_pbr'}`;
+  mat.customProgramCacheKey = () => `mmd-opt-v16-${(mat.userData.shaderId as ShaderId) || 'ue5_pbr'}`;
 
   mat.onBeforeCompile = (shader) => {
     const activeShaderId: ShaderId = (mat.userData.shaderId as ShaderId) || 'ue5_pbr';
@@ -789,7 +790,7 @@ export function createMMDShaderMaterial(
           float deltaB = max(0.0, uBoobSize - 1.0);
           float clearMult = max(0.0, uOutfitClearance);
           float normalPushB = (deltaB * 0.018 + (clearMult - 1.0) * 0.012) * hScale * weightB;
-          transformed += objectNormal * normalPushB;
+          transformed += normal * normalPushB;
         }
       }
 
@@ -826,13 +827,14 @@ export function createMMDShaderMaterial(
           float deltaA = max(0.0, uAssSize - 1.0);
           float clearMult = max(0.0, uOutfitClearance);
           float normalPushA = (deltaA * 0.018 + (clearMult - 1.0) * 0.012) * hScale * weightA;
-          transformed += objectNormal * normalPushA;
+          transformed += normal * normalPushA;
         }
+      }
       vBodyCover = max(coverB, coverA);
 
       // Method 2: Inner Body Tuck (tucks skin inward underneath clothes with ZERO holes or see-through gaps)
       if (uHideInnerBody > 0.5 && uClothShell < 0.5 && vBodyCover > 0.01) {
-        transformed -= objectNormal * (vBodyCover * 0.022 * hScale);
+        transformed -= normal * (vBodyCover * 0.022 * hScale);
       }
 
       // --- THIGH PROPORTIONS ---
@@ -865,7 +867,7 @@ export function createMMDShaderMaterial(
           float deltaT = max(0.0, uThighSize - 1.0);
           float clearMult = max(0.0, uOutfitClearance);
           float normalPushT = (deltaT * 0.015 + (clearMult - 1.0) * 0.010) * hScale * weightT;
-          transformed += objectNormal * normalPushT;
+          transformed += normal * normalPushT;
         }
       }
 
@@ -995,17 +997,21 @@ export function createMMDShaderMaterial(
       varying float vBodyCover;
 
       mediump float mmdGGX(mediump float NdotH, mediump float rough) {
-        mediump float a = rough * rough;
-        mediump float a2 = a * a;
-        mediump float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
-        return a2 / max(0.001, 3.14159265 * d * d);
+        highp float a = max(rough, 0.075);
+        a = a * a;
+        highp float a2 = a * a;
+        highp float d = NdotH * NdotH * (a2 - 1.0) + 1.0;
+        return float(min(18.0, a2 / max(0.002, 3.14159265 * d * d)));
       }
 
       mediump float mmdVisSmith(mediump float NdotL, mediump float NdotV, mediump float rough) {
-        mediump float a = rough * rough;
-        mediump float ggxV = NdotL * (NdotV * (1.0 - a) + a);
-        mediump float ggxL = NdotV * (NdotL * (1.0 - a) + a);
-        return 0.5 / max(0.001, ggxV + ggxL);
+        highp float a = max(rough, 0.075);
+        a = a * a;
+        highp float nv = max(NdotV, 0.04);
+        highp float nl = max(NdotL, 0.0);
+        highp float ggxV = nl * (nv * (1.0 - a) + a);
+        highp float ggxL = nv * (nl * (1.0 - a) + a);
+        return float(min(5.0, 0.5 / max(0.018, ggxV + ggxL)));
       }
 
       mediump vec3 mmdFresnel(mediump float cosTheta, mediump vec3 F0) {
@@ -1020,7 +1026,8 @@ export function createMMDShaderMaterial(
       }
 
       mediump float mmdCavityAO(mediump vec3 N, mediump float NdotV, mediump float aoStrength) {
-        mediump float curv = clamp((abs(dFdx(N.x)) + abs(dFdy(N.y)) + abs(dFdx(N.z))) * 1.45, 0.0, 0.45);
+        mediump float derivFade = smoothstep(0.05, 0.28, NdotV);
+        mediump float curv = clamp(length(fwidth(N)) * 0.58, 0.0, 0.34) * derivFade;
         mediump float grazingOcc = mix(0.76, 1.0, pow(NdotV, 0.28));
         return clamp(grazingOcc * (1.0 - curv * 0.42 * aoStrength), 0.48, 1.0);
       }
@@ -1048,24 +1055,27 @@ export function createMMDShaderMaterial(
       '#include <opaque_fragment>',
       `
       #include <opaque_fragment>
-      mediump vec3 N = normal;
+      mediump vec3 N = normalize(normal);
       mediump vec3 V = normalize(vViewPosition);
       mediump vec3 L = uLightDirView;
       mediump vec3 H = normalize(L + V);
 
-      mediump float NdotV = clamp(dot(N, V), 0.001, 1.0);
+      mediump float NdotV = clamp(dot(N, V), 0.008, 1.0);
       mediump float NdotL = dot(N, L);
       mediump float NdotH = max(dot(N, H), 0.0);
 
+      mediump float edgeSoft = smoothstep(0.015, 0.16, NdotV);
+      mediump float rimMask = mix(0.28, 1.0, smoothstep(0.008, 0.11, NdotV));
+
       mediump vec3 albedo = diffuseColor.rgb;
-      mediump float rough = clamp(0.68 - uGlossiness * 0.58, 0.06, 0.88);
+      mediump float rough = clamp(0.68 - uGlossiness * 0.58, 0.075, 0.88);
       ${kernelCode}
 
-      // Linear Saturation & Filmic Contrast
+      // Linear Saturation & Filmic Contrast with HDR firefly guard
       mediump float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
       col = mix(vec3(luma), col, uSaturation);
       col = max(vec3(0.0), (col - 0.18) * uContrast + 0.18);
-      gl_FragColor.rgb = col;
+      gl_FragColor.rgb = min(col, vec3(3.0));
       `
     );
   };

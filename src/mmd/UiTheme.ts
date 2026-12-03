@@ -304,7 +304,10 @@ export function applyUiHudCssVars(s: UiHudSettings): void {
   const isCustomRgb = s.rgbEnabled && s.rgbUseCustom;
   const isHueRgb = s.rgbEnabled && !s.rgbUseCustom;
 
-  if (!s.rgbEnabled || !s.rgbTextEnabled) {
+  if (isHueRgb && s.rgbTextEnabled) {
+    // Vivid pastel cyan base lets CSS GPU hue-rotate cycle text smoothly across all colors with 0% CPU lag
+    setRootVar(root, '--ui-text-color', '#7df6ff');
+  } else if (!isCustomRgb || !s.rgbTextEnabled) {
     setRootVar(root, '--ui-text-color', s.textColor);
   }
   if (!isCustomRgb) {
@@ -345,8 +348,8 @@ export function applyUiHudCssVars(s: UiHudSettings): void {
   );
 }
 
-// JS ticker only runs for Custom RGB palettes (or Hue RGB when RGB Text is enabled);
-// Default Original RGB runs 100% on GPU via CSS hue-rotate with zero JS overhead.
+// JS ticker ONLY runs for Custom RGB palettes;
+// Original RGB (including RGB Text!) runs 100% on GPU compositor via CSS hue-rotate with zero JS overhead.
 let rgbRafId: number | null = null;
 let rgbLastTickMs = 0;
 let rgbPhase = 0;
@@ -374,8 +377,7 @@ export function stopUiRgbLoop(): void {
 }
 
 function stepRgbFrame(nowMs: number): void {
-  const needsJsLoop =
-    activeRgbConfig.enabled && (activeRgbConfig.useCustom || activeRgbConfig.textEnabled);
+  const needsJsLoop = activeRgbConfig.enabled && activeRgbConfig.useCustom;
   if (!needsJsLoop || typeof document === 'undefined') {
     rgbRafId = null;
     return;
@@ -383,7 +385,7 @@ function stepRgbFrame(nowMs: number): void {
 
   if (rgbLastTickMs === 0) rgbLastTickMs = nowMs;
   const elapsedMs = nowMs - rgbLastTickMs;
-  const minIntervalMs = activeRgbConfig.useCustom ? 95 : 115;
+  const minIntervalMs = 150;
 
   // Throttle DOM var updates gently and pause during slider dragging or hidden tab
   if (!sliderDragActive && !document.hidden && elapsedMs >= minIntervalMs) {
@@ -393,20 +395,16 @@ function stepRgbFrame(nowMs: number): void {
 
     const pal = activeRgbConfig.palette;
     const [r1, g1, b1] = samplePaletteAt(pal, rgbPhase);
+    const [r2, g2, b2] = samplePaletteAt(pal, rgbPhase + 0.35);
     const root = document.documentElement;
-
-    if (activeRgbConfig.useCustom) {
-      const [r2, g2, b2] = samplePaletteAt(pal, rgbPhase + 0.35);
-      const hex1 = rgbToHex(r1, g1, b1);
-      const hex2 = rgbToHex(r2, g2, b2);
-      setRootVar(root, '--ui-accent-color', hex1);
-      setRootVar(root, '--ui-accent-rgb', `${Math.round(r1)}, ${Math.round(g1)}, ${Math.round(b1)}`);
-      setRootVar(root, '--ui-secondary-color', hex2);
-      setRootVar(root, '--ui-secondary-rgb', `${Math.round(r2)}, ${Math.round(g2)}, ${Math.round(b2)}`);
-    }
+    const hex1 = rgbToHex(r1, g1, b1);
+    const hex2 = rgbToHex(r2, g2, b2);
+    setRootVar(root, '--ui-accent-color', hex1);
+    setRootVar(root, '--ui-accent-rgb', `${Math.round(r1)}, ${Math.round(g1)}, ${Math.round(b1)}`);
+    setRootVar(root, '--ui-secondary-color', hex2);
+    setRootVar(root, '--ui-secondary-rgb', `${Math.round(r2)}, ${Math.round(g2)}, ${Math.round(b2)}`);
 
     if (activeRgbConfig.textEnabled) {
-      // Blend toward luminous pastel white so RGB text stays crisp & legible over 3D models
       const tr = Math.round(r1 * 0.52 + 255 * 0.48);
       const tg = Math.round(g1 * 0.52 + 255 * 0.48);
       const tb = Math.round(b1 * 0.52 + 255 * 0.48);
@@ -435,7 +433,7 @@ export function syncUiThemeEffects(s: UiHudSettings): void {
     palette: chosenColors.map((hex) => parseHexToRgb(hex, [24, 255, 255])),
   };
 
-  if (s.rgbEnabled && (s.rgbUseCustom || s.rgbTextEnabled)) {
+  if (s.rgbEnabled && s.rgbUseCustom) {
     if (rgbRafId === null) {
       rgbLastTickMs = 0;
       rgbRafId = window.requestAnimationFrame(stepRgbFrame);

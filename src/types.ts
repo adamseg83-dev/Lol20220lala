@@ -242,6 +242,7 @@ export interface StudioAppSettings {
   cameraPresets: Record<CameraPreset, CameraPresetConfig>;
   camKeyframes: CustomCameraKeyframe[];
   perfMode: PerformanceMode;
+  maxDprFpsLock: number;
   audioVolume: number;
   audioMuted: boolean;
   audioOffset: number;
@@ -258,6 +259,8 @@ export interface StudioAppSettings {
   playbackSpeed?: number;
   loopPlayback?: boolean;
   uiSettings: UiHudSettings;
+  shadersPlus: ShadersPlusConfig;
+  stageSettings: StageSettings;
 }
 
 export interface FullStudioSettingsBackup extends UserPhysicsVault {
@@ -460,15 +463,113 @@ export interface ImportedAudioTrack {
   isProcedural?: boolean;
 }
 
+export interface LoadedMMDStage {
+  id: string;
+  name: string;
+  source: 'builtin' | 'pmx' | 'pmd' | 'custom';
+  cacheId?: string;
+  root: THREE.Group;
+  meshes: (THREE.Mesh | THREE.SkinnedMesh)[];
+  materials: THREE.Material[];
+  parts: ModelPartInfo[];
+  vertexCount: number;
+  triangleCount: number;
+  posX: number;
+  posY: number;
+  posZ: number;
+  rotationY: number;
+  scale: number;
+  visible: boolean;
+  hideDefaultFloor: boolean;
+  hideDefaultGrid: boolean;
+  stageShadows: boolean;
+  originalMaterials: Map<THREE.Material, {
+    color: THREE.Color;
+    map: THREE.Texture | null;
+    emissive: THREE.Color;
+    transparent: boolean;
+    opacity: number;
+    alphaTest: number;
+    side: THREE.Side;
+    roughness: number;
+    metalness: number;
+  }>;
+}
+
+export interface StageSettings {
+  activeStageId: string | null;
+  stageName: string | null;
+  visible: boolean;
+  posX: number;
+  posY: number;
+  posZ: number;
+  rotationY: number;
+  scale: number;
+  hideDefaultFloor: boolean;
+  hideDefaultGrid: boolean;
+  stageShadows: boolean;
+}
+
+export const DEFAULT_STAGE_SETTINGS: StageSettings = {
+  activeStageId: null,
+  stageName: null,
+  visible: true,
+  posX: 0,
+  posY: 0,
+  posZ: 0,
+  rotationY: 0,
+  scale: 1.0,
+  hideDefaultFloor: true,
+  hideDefaultGrid: false,
+  stageShadows: true,
+};
+
 export interface CachedAssetEntry {
   id: string;
   name: string;
-  kind: 'model' | 'motion' | 'audio';
+  kind: 'model' | 'motion' | 'audio' | 'stage';
   sizeBytes: number;
   createdAt: number;
 }
 
-export type DockTab = 'import' | 'physics' | 'shaders' | 'editor' | 'ui' | 'export';
+export type PostProcessTarget = 'all' | 'models' | 'stage';
+
+export interface ShadersPlusLayerConfig {
+  bloomEnabled: boolean;
+  bloomStrength: number;     // 0.1 to 4.0
+  bloomRadius: number;       // 0.05 to 1.5
+  bloomThreshold: number;    // 0.05 to 0.95
+  motionBlurEnabled: boolean;
+  motionBlurAmount: number;  // 0.1 to 1.5
+}
+
+export interface ShadersPlusConfig {
+  models: ShadersPlusLayerConfig;
+  stage: ShadersPlusLayerConfig;
+}
+
+export const DEFAULT_SHADERS_PLUS_LAYER_CONFIG: ShadersPlusLayerConfig = {
+  bloomEnabled: false,
+  bloomStrength: 1.35,
+  bloomRadius: 0.65,
+  bloomThreshold: 0.42,
+  motionBlurEnabled: false,
+  motionBlurAmount: 0.65,
+};
+
+export const DEFAULT_SHADERS_PLUS_CONFIG: ShadersPlusConfig = {
+  models: { ...DEFAULT_SHADERS_PLUS_LAYER_CONFIG },
+  stage: { ...DEFAULT_SHADERS_PLUS_LAYER_CONFIG },
+};
+
+export function cloneDefaultShadersPlusConfig(): ShadersPlusConfig {
+  return {
+    models: { ...DEFAULT_SHADERS_PLUS_LAYER_CONFIG },
+    stage: { ...DEFAULT_SHADERS_PLUS_LAYER_CONFIG },
+  };
+}
+
+export type DockTab = 'import' | 'physics' | 'shaders' | 'shaders_plus' | 'fps_boost' | 'editor' | 'ui' | 'export';
 
 export type UiThemePresetId =
   | 'cyber_neon'
@@ -533,6 +634,8 @@ export interface GazeAndExpressionSettings {
 }
 
 export type CameraViewMode = 'free360' | 'vmd';
+
+export type CameraParentBone = 'off' | 'head' | 'chest' | 'hips' | 'hand_l' | 'hand_r';
 
 export type CameraPreset =
   | 'front'

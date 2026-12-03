@@ -11,6 +11,7 @@ import {
   FlipHorizontal,
   Focus,
   Hand,
+  Link2,
   Lock,
   Minus,
   Move,
@@ -18,12 +19,14 @@ import {
   Pencil,
   Play,
   Plus,
+  Redo2,
   RotateCcw,
   RotateCw,
   Save,
   Sliders,
   Sparkles,
   Trash2,
+  Undo2,
   Unlock,
   Users,
   X,
@@ -34,6 +37,7 @@ import {
   BonePoseOffset,
   CameraCreatorMode,
   CameraKeyframeCurve,
+  CameraParentBone,
   CameraPreset,
   CameraPresetConfig,
   CameraViewMode,
@@ -147,6 +151,14 @@ export interface EditorTabProps {
   onToggleAutoOrbit360: () => void;
   onSelectCameraPreset: (preset: CameraPreset) => void;
   onResetCamera: () => void;
+  canUndoCamera: boolean;
+  canRedoCamera: boolean;
+  onUndoCamera: () => void;
+  onRedoCamera: () => void;
+  cameraParentBone: CameraParentBone;
+  cameraParentFollowRot: boolean;
+  onCameraParentBoneChange: (bone: CameraParentBone) => void;
+  onToggleCameraParentFollowRot: () => void;
   onApplyPosePreset: (preset: ExtendedPosePreset) => void;
   onMirrorPose: () => void;
   onCopyPose: () => void;
@@ -166,6 +178,15 @@ export interface EditorTabProps {
   showFreeViewHud: boolean;
   onToggleFreeViewHud: () => void;
 }
+
+const CAMERA_PARENT_BONES: readonly [CameraParentBone, string][] = [
+  ['off', 'Off'],
+  ['head', 'Head'],
+  ['chest', 'Chest'],
+  ['hips', 'Hips'],
+  ['hand_l', 'L Hand'],
+  ['hand_r', 'R Hand'],
+];
 
 const CURVE_OPTIONS: readonly [CameraKeyframeCurve, string][] = [
   ['smooth', 'Smooth'],
@@ -311,6 +332,14 @@ export const EditorTab: React.FC<EditorTabProps> = React.memo((props) => {
     onToggleAutoOrbit360,
     onSelectCameraPreset,
     onResetCamera,
+    canUndoCamera,
+    canRedoCamera,
+    onUndoCamera,
+    onRedoCamera,
+    cameraParentBone,
+    cameraParentFollowRot,
+    onCameraParentBoneChange,
+    onToggleCameraParentFollowRot,
     onApplyPosePreset,
     onMirrorPose,
     onCopyPose,
@@ -913,6 +942,30 @@ export const EditorTab: React.FC<EditorTabProps> = React.memo((props) => {
             <div className="space-y-2">
               <div className="flex items-center gap-1 overflow-x-auto studio-hscroll">
                 <button
+                  onClick={onUndoCamera}
+                  disabled={!canUndoCamera}
+                  title="Undo last camera move/preset (Ctrl+Z)"
+                  className={`shrink-0 whitespace-nowrap min-h-[24px] px-2 rounded bg-transparent border text-[9.5px] font-semibold flex items-center gap-1 ${
+                    canUndoCamera
+                      ? 'border-[#00f5ff] neon-cyan'
+                      : 'border-cyan-300/20 neon-ui opacity-40 cursor-not-allowed'
+                  }`}
+                >
+                  <Undo2 className="w-2.5 h-2.5" /> Undo
+                </button>
+                <button
+                  onClick={onRedoCamera}
+                  disabled={!canRedoCamera}
+                  title="Redo camera move/preset (Ctrl+Shift+Z)"
+                  className={`shrink-0 whitespace-nowrap min-h-[24px] px-2 rounded bg-transparent border text-[9.5px] font-semibold flex items-center gap-1 ${
+                    canRedoCamera
+                      ? 'border-[#00f5ff] neon-cyan'
+                      : 'border-cyan-300/20 neon-ui opacity-40 cursor-not-allowed'
+                  }`}
+                >
+                  <Redo2 className="w-2.5 h-2.5" /> Redo
+                </button>
+                <button
                   onClick={onToggleAutoOrbit360}
                   className={`shrink-0 whitespace-nowrap min-h-[24px] px-2 rounded text-[9.5px] font-semibold border bg-transparent ${
                     autoOrbit360 ? 'border-[#ff4fd8] neon-pink' : 'border-cyan-300/35 neon-ui'
@@ -958,6 +1011,49 @@ export const EditorTab: React.FC<EditorTabProps> = React.memo((props) => {
                   {showFreeViewHud ? <Eye className="w-2.5 h-2.5" /> : <EyeOff className="w-2.5 h-2.5" />}
                   <span>Poly HUD {showFreeViewHud ? 'ON' : 'OFF'}</span>
                 </button>
+              </div>
+
+              {/* External Parent Camera: Attach camera to ride along with character bone */}
+              <div className="p-1.5 rounded border border-cyan-300/30 space-y-1">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[9.5px] font-semibold neon-cyan flex items-center gap-1">
+                    <Link2 className="w-2.5 h-2.5" />
+                    <span>Follow Bone (External Parent)</span>
+                  </span>
+                  {cameraParentBone !== 'off' && (
+                    <button
+                      onClick={onToggleCameraParentFollowRot}
+                      title="Follow bone rotation tilt (GoPro style) vs position movement only"
+                      className={`min-h-[20px] px-1.5 rounded border bg-transparent text-[9px] font-semibold ${
+                        cameraParentFollowRot
+                          ? 'border-[#ff4fd8] neon-pink'
+                          : 'border-[#00ffaa]/75 neon-green'
+                      }`}
+                    >
+                      {cameraParentFollowRot ? 'Pos + Rot' : 'Pos Only'}
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1 overflow-x-auto studio-hscroll">
+                  {CAMERA_PARENT_BONES.map(([boneId, label]) => {
+                    const active = cameraParentBone === boneId;
+                    return (
+                      <button
+                        key={boneId}
+                        onClick={() => onCameraParentBoneChange(boneId)}
+                        className={`shrink-0 whitespace-nowrap min-h-[22px] px-2 rounded border bg-transparent text-[9.5px] font-semibold ${
+                          active
+                            ? boneId === 'off'
+                              ? 'border-[#00f5ff] neon-cyan'
+                              : 'border-[#00ffaa] neon-green'
+                            : 'border-cyan-300/35 neon-ui opacity-75 hover:opacity-100'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* 9 Editable Camera Angle Presets (Front, Top, Bottom, Left, Right, Ass, Boob, Under, Back) */}

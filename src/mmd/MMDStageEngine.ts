@@ -6,6 +6,7 @@ import {
   BodyProportions,
   BonePoseOffset,
   CameraKeyframeCurve,
+  CameraParentBone,
   CameraPreset,
   CameraPresetConfig,
   CameraViewMode,
@@ -28,7 +29,94 @@ import {
   TapJiggleZone,
   VideoExportQuality,
   ZZZPhysicsConfig,
+  ShadersPlusConfig,
+  ShadersPlusLayerConfig,
+  cloneDefaultShadersPlusConfig,
+  LoadedMMDStage,
+  StageSettings,
+  DEFAULT_STAGE_SETTINGS,
 } from '../types';
+import { createCyberArenaStage, createIdolConcertStage, disposeStage } from './StagePresets';
+import { parseStageFile } from './StageParser';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
+import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js';
+import { CopyShader } from 'three/examples/jsm/shaders/CopyShader.js';
+import { SmoothMotionBlurPass } from './SmoothMotionBlurPass';
+
+class StageDepthPass extends Pass {
+  scene: THREE.Scene;
+  camera: THREE.Camera;
+  clearColor = new THREE.Color(0x000000);
+
+  constructor(scene: THREE.Scene, camera: THREE.Camera) {
+    super();
+    this.scene = scene;
+    this.camera = camera;
+    this.needsSwap = false;
+  }
+
+  render(
+    renderer: THREE.WebGLRenderer,
+    _writeBuffer: THREE.WebGLRenderTarget,
+    readBuffer: THREE.WebGLRenderTarget
+  ) {
+    const oldAutoClear = renderer.autoClear;
+    const oldBg = this.scene.background;
+    const oldFog = this.scene.fog;
+    const oldClearAlpha = renderer.getClearAlpha();
+    renderer.autoClear = false;
+    this.scene.background = null;
+    this.scene.fog = null;
+
+    renderer.setRenderTarget(this.renderToScreen ? null : readBuffer);
+    renderer.setClearColor(this.clearColor, 0);
+    renderer.clear(true, true, false);
+
+    // Depth-only pass for Stage (Layer 1) so occluded model parts behind stage props stay hidden
+    this.camera.layers.set(1);
+    renderer.state.buffers.color.setMask(false, false, false, false);
+    renderer.render(this.scene, this.camera);
+    renderer.state.buffers.color.setMask(true, true, true, true);
+    this.camera.layers.set(0);
+
+    this.scene.background = oldBg;
+    this.scene.fog = oldFog;
+    renderer.setClearAlpha(oldClearAlpha);
+    renderer.autoClear = oldAutoClear;
+  }
+}
+
+interface LayerPostPipeline {
+  composer: EffectComposer;
+  stageDepthPass: StageDepthPass;
+  renderPass: RenderPass;
+  bloomPass: UnrealBloomPass;
+  motionBlurPass: SmoothMotionBlurPass;
+  outputPass: OutputPass;
+  fxaaPass: ShaderPass;
+}
+
+function sameLayerPostSettings(a: ShadersPlusLayerConfig, b: ShadersPlusLayerConfig): boolean {
+  if (a.bloomEnabled !== b.bloomEnabled || a.motionBlurEnabled !== b.motionBlurEnabled) return false;
+  if (a.bloomEnabled) {
+    if (
+      Math.abs(a.bloomStrength - b.bloomStrength) > 0.01 ||
+      Math.abs(a.bloomRadius - b.bloomRadius) > 0.01 ||
+      Math.abs(a.bloomThreshold - b.bloomThreshold) > 0.01
+    ) {
+      return false;
+    }
+  }
+  if (a.motionBlurEnabled && Math.abs(a.motionBlurAmount - b.motionBlurAmount) > 0.01) {
+    return false;
+  }
+  return true;
+}
 import {
   cloneDefaultCameraPresets,
   evaluateCustomCameraTrack,
@@ -84,9 +172,17 @@ const _liveCenter = new THREE.Vector3();
 const _pelvisWorld = new THREE.Vector3();
 const _customCamPos = new THREE.Vector3();
 const _customCamTarget = new THREE.Vector3();
+const _transparentBlack = new THREE.Color(0x000000);
 const _customRollAxis = new THREE.Vector3();
 const _customRollQuat = new THREE.Quaternion();
 const _camViewFwd = new THREE.Vector3();
+const _parentCurrPos = new THREE.Vector3();
+const _parentCurrQuat = new THREE.Quaternion();
+const _parentInvPrevQ = new THREE.Quaternion();
+const _nearRefPos = new THREE.Vector3();
+const _parentDeltaQ = new THREE.Quaternion();
+const _parentDeltaPos = new THREE.Vector3();
+const _parentRelVec = new THREE.Vector3();
 
 interface GazeRigState {
   neckBone: THREE.Bone | null;
@@ -189,6 +285,24 @@ export interface SceneCharacterSlot {
   holdTargetYaw: number;
 }
 
+interface CameraHistorySnapshot {
+  posX: number;
+  posY: number;
+  posZ: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  fov: number;
+  cameraMode: CameraViewMode;
+  relToParent: boolean;
+  relPosX: number;
+  relPosY: number;
+  relPosZ: number;
+  relTargetX: number;
+  relTargetY: number;
+  relTargetZ: number;
+}
+
 export interface EngineSnapshotCallbacks {
   onTimeUpdate?: (time: number, duration: number) => void;
   onFpsUpdate?: (fps: number) => void;
@@ -198,6 +312,15 @@ export interface EngineSnapshotCallbacks {
   onPokeFeedback?: (zone: TapJiggleZone) => void;
   onHoldJiggleChange?: (active: boolean, zone?: TapJiggleZone) => void;
   onContextLost?: (lost: boolean) => void;
+  onCameraHistoryChange?: (
+    canUndo: boolean,
+    canRedo: boolean,
+    fov?: number,
+    cameraMode?: CameraViewMode
+  ) => void;
+  onStageChanged?: (
+    stage: { id: string; name: string; vertexCount: number; triangleCount: number; visible: boolean } | null
+  ) => void;
 }
 
 export class MMDStageEngine {
@@ -209,7 +332,10 @@ export class MMDStageEngine {
   isSoftwareGl = false;
   isMobileDevice = false;
   performanceMode: PerformanceMode = 'helio_60fps';
+  maxDprFpsLock = 40;
+  private lastRenderTickMs = 0;
   private dynamicDprScale = 1.5;
+  private shadowFrameParity = false;
   private shadowDirty = true;
 
   // Lighting & Stage
@@ -243,6 +369,9 @@ export class MMDStageEngine {
     offsetZ: 0,
     lastNotifyMs: 0,
   };
+  private mainPipeline: LayerPostPipeline | null = null;
+  private modelsPipeline: LayerPostPipeline | null = null;
+  private compositeQuad: FullScreenQuad | null = null;
 
   // Motion & Playback
   activeVMD: ParsedVMD | null = null;
@@ -274,6 +403,23 @@ export class MMDStageEngine {
 
   private camTransitionActive = false;
 
+  // External Parent Camera (Kamera ikut pergerakan tulang watak)
+  cameraParentBone: CameraParentBone = 'off';
+  cameraParentFollowRot = true;
+  private prevParentPos = new THREE.Vector3();
+  private prevParentQuat = new THREE.Quaternion();
+  private hasPrevParentTransform = false;
+  private prevParentSlotId = '';
+  private prevParentTime = 0;
+
+  // Camera Undo / Redo History Stack
+  private camHistory: CameraHistorySnapshot[] = [];
+  private camHistoryIdx = -1;
+  private camPendingTransitionCommit = false;
+  private camOrbitCommitTimer: number | null = null;
+  private camFovCommitTimer: number | null = null;
+  private isApplyingCamHistory = false;
+
   // Brand-new Zenless Zone Zero Hybrid Physics Config + Separated 50-Property Soft-Body Pro Engine
   physicsEngineMode: PhysicsEngineMode = 'zzz_120fps';
   zzzPhysics: ZZZPhysicsConfig = {
@@ -284,6 +430,9 @@ export class MMDStageEngine {
     ...DEFAULT_SECOND_CONFIG,
     parts: clonePartOverrides(DEFAULT_SECOND_CONFIG.parts),
   };
+  shadersPlus: ShadersPlusConfig = cloneDefaultShadersPlusConfig();
+  customStage: LoadedMMDStage | null = null;
+  stageSettings: StageSettings = { ...DEFAULT_STAGE_SETTINGS };
   private lastMeasuredFps = 60;
 
   shaderId: ShaderId = 'ue5_pbr';
@@ -340,9 +489,12 @@ export class MMDStageEngine {
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
+    const isPortraitInit = h > w;
     this.isMobileDevice = w < 820 || /Android|Mobile|Mali|Helio/i.test(navigator.userAgent);
     const nativeDpr = window.devicePixelRatio || 1;
-    this.dynamicDprScale = this.isMobileDevice ? Math.min(nativeDpr, 1.45) : Math.min(nativeDpr, 1.75);
+    this.dynamicDprScale = this.isMobileDevice
+      ? Math.min(nativeDpr, isPortraitInit ? 1.15 : 1.45)
+      : Math.min(nativeDpr, 1.75);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
@@ -377,7 +529,7 @@ export class MMDStageEngine {
     this.scene.background = new THREE.Color(0x0b0d12);
     this.scene.fog = new THREE.FogExp2(0x0b0d12, 0.045);
 
-    this.camera = new THREE.PerspectiveCamera(40, w / h, 0.05, 80);
+    this.camera = new THREE.PerspectiveCamera(40, w / h, 0.08, 600);
     this.camera.position.set(0, 1.15, 2.75);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -394,7 +546,7 @@ export class MMDStageEngine {
       TWO: THREE.TOUCH.DOLLY_PAN,
     };
     this.controls.minDistance = 0.16;
-    this.controls.maxDistance = 16;
+    this.controls.maxDistance = 80;
     this.controls.minPolarAngle = 0.04;
     this.controls.maxPolarAngle = Math.PI - 0.04;
     this.controls.minAzimuthAngle = -Infinity;
@@ -402,14 +554,18 @@ export class MMDStageEngine {
     this.controls.enabled = true;
 
     this.controls.addEventListener('start', this.onCameraControlStart);
+    this.controls.addEventListener('end', this.onCameraControlEnd);
     this.controls.update();
+    this.commitCameraSnapshot();
 
     // 3-Point Studio Lighting Rig (tight shadow frustum for Mali-G57 MC2 speed & sharpness)
     this.hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x1e2230, 0.62);
+    this.hemiLight.layers.enable(1);
     this.scene.add(this.hemiLight);
 
     this.keyLight = new THREE.DirectionalLight(0xfff5ea, 1.30);
     this.keyLight.position.set(2.8, 4.5, 3.2);
+    this.keyLight.layers.enable(1);
     this.keyLight.castShadow = !this.isSoftwareGl;
     if (this.keyLight.castShadow) {
       const shadowRes = this.isMobileDevice ? 512 : 1024;
@@ -427,6 +583,7 @@ export class MMDStageEngine {
 
     this.rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.78);
     this.rimLight.position.set(-2.5, 2.5, -3.0);
+    this.rimLight.layers.enable(1);
     this.scene.add(this.rimLight);
 
     // Lightweight Lambert stage floor saves ~35% fragment shader cost on mobile GPUs
@@ -437,15 +594,18 @@ export class MMDStageEngine {
     this.floorMesh = new THREE.Mesh(floorGeo, floorMat);
     this.floorMesh.rotation.x = -Math.PI / 2;
     this.floorMesh.receiveShadow = !this.isSoftwareGl;
+    this.floorMesh.layers.set(1);
     this.scene.add(this.floorMesh);
 
     this.gridHelper = new THREE.GridHelper(10, 20, 0x2a324a, 0x181d2c);
     this.gridHelper.position.y = 0.004;
+    this.gridHelper.layers.set(1);
     this.scene.add(this.gridHelper);
 
     this.axesHelper = new THREE.AxesHelper(1.25);
     this.axesHelper.position.y = 0.01;
     this.axesHelper.visible = this.showAxes;
+    this.axesHelper.layers.set(1);
     this.scene.add(this.axesHelper);
 
     const ringGeo = new THREE.RingGeometry(0.32, 0.37, 40);
@@ -486,17 +646,155 @@ export class MMDStageEngine {
 
   setPerformanceMode(mode: PerformanceMode) {
     this.performanceMode = mode;
+    this.lastRenderTickMs = 0;
     const nativeDpr = window.devicePixelRatio || 1;
     if (mode === 'helio_60fps') {
       this.dynamicDprScale = this.isMobileDevice ? Math.min(nativeDpr, 1.45) : Math.min(nativeDpr, 1.75);
     }
     if (!this.isExportRecording) {
-      this.renderer.setPixelRatio(this.computeTargetPixelRatio());
+      const targetDpr = this.computeTargetPixelRatio();
+      this.renderer.setPixelRatio(targetDpr);
       const w = this.container.clientWidth || window.innerWidth;
       const h = this.container.clientHeight || window.innerHeight;
       this.renderer.setSize(w, h);
+      this.syncComposerSize(w, h, targetDpr);
     }
     this.shadowDirty = true;
+  }
+
+  setMaxDprFpsLock(fps: number) {
+    this.maxDprFpsLock = fps <= 0 ? 0 : THREE.MathUtils.clamp(Math.round(fps), 15, 60);
+    this.lastRenderTickMs = 0;
+  }
+
+  private createLayerPipeline(cfg: ShadersPlusLayerConfig): LayerPostPipeline {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    const targetDpr = this.computeTargetPixelRatio();
+    const desiredSamples = this.isMobileDevice ? 2 : 4;
+    const maxSamples = this.renderer.capabilities.isWebGL2
+      ? Math.min(desiredSamples, this.renderer.capabilities.maxSamples || 0)
+      : 0;
+    const rt = new THREE.WebGLRenderTarget(
+      Math.max(2, Math.floor(w * targetDpr)),
+      Math.max(2, Math.floor(h * targetDpr)),
+      {
+        type: THREE.HalfFloatType,
+        samples: maxSamples,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+      }
+    );
+
+    const composer = new EffectComposer(this.renderer, rt);
+    composer.setPixelRatio(targetDpr);
+    composer.setSize(w, h);
+
+    const stageDepthPass = new StageDepthPass(this.scene, this.camera);
+    stageDepthPass.enabled = false;
+    composer.addPass(stageDepthPass);
+
+    const renderPass = new RenderPass(this.scene, this.camera);
+    composer.addPass(renderPass);
+
+    const bloomScale = this.isMobileDevice ? 0.5 : 1.0;
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(Math.max(64, Math.floor(w * bloomScale)), Math.max(64, Math.floor(h * bloomScale))),
+      cfg.bloomStrength * 1.28,
+      cfg.bloomRadius,
+      cfg.bloomThreshold
+    );
+    const highPassUniforms = bloomPass.highPassUniforms as Record<string, THREE.IUniform> | undefined;
+    if (highPassUniforms?.smoothWidth) {
+      highPassUniforms.smoothWidth.value = 0.14;
+    }
+    bloomPass.enabled = cfg.bloomEnabled;
+    composer.addPass(bloomPass);
+
+    const motionBlurPass = new SmoothMotionBlurPass(
+      Math.max(2, Math.floor(w * targetDpr)),
+      Math.max(2, Math.floor(h * targetDpr)),
+      THREE.MathUtils.clamp(0.18 + cfg.motionBlurAmount * 0.48, 0.14, 0.90)
+    );
+    motionBlurPass.enabled = cfg.motionBlurEnabled;
+    composer.addPass(motionBlurPass);
+
+    const outputPass = new OutputPass();
+    composer.addPass(outputPass);
+
+    const fxaaPass = new ShaderPass(FXAAShader);
+    fxaaPass.material.uniforms['resolution'].value.set(
+      1 / Math.max(1, Math.floor(w * targetDpr)),
+      1 / Math.max(1, Math.floor(h * targetDpr))
+    );
+    composer.addPass(fxaaPass);
+
+    return {
+      composer,
+      stageDepthPass,
+      renderPass,
+      bloomPass,
+      motionBlurPass,
+      outputPass,
+      fxaaPass,
+    };
+  }
+
+  private ensureCompositeQuad(): FullScreenQuad {
+    if (!this.compositeQuad) {
+      this.compositeQuad = new FullScreenQuad(
+        new THREE.ShaderMaterial({
+          uniforms: THREE.UniformsUtils.clone(CopyShader.uniforms),
+          vertexShader: CopyShader.vertexShader,
+          fragmentShader: CopyShader.fragmentShader,
+          transparent: true,
+          premultipliedAlpha: true,
+          depthTest: false,
+          depthWrite: false,
+        })
+      );
+    }
+    return this.compositeQuad;
+  }
+
+  private syncLayerPipelineSettings(pipe: LayerPostPipeline, cfg: ShadersPlusLayerConfig) {
+    pipe.bloomPass.enabled = cfg.bloomEnabled;
+    pipe.bloomPass.strength = cfg.bloomStrength * 1.28;
+    pipe.bloomPass.radius = cfg.bloomRadius;
+    pipe.bloomPass.threshold = cfg.bloomThreshold;
+    pipe.motionBlurPass.enabled = cfg.motionBlurEnabled;
+    pipe.motionBlurPass.damp = THREE.MathUtils.clamp(0.18 + cfg.motionBlurAmount * 0.48, 0.14, 0.90);
+  }
+
+  private resizeLayerPipeline(pipe: LayerPostPipeline | null, w: number, h: number, targetDpr: number) {
+    if (!pipe) return;
+    pipe.composer.setPixelRatio(targetDpr);
+    pipe.composer.setSize(w, h);
+    const bloomScale = this.isMobileDevice ? 0.5 : 1.0;
+    pipe.bloomPass.resolution.set(
+      Math.max(64, Math.floor(w * bloomScale)),
+      Math.max(64, Math.floor(h * bloomScale))
+    );
+    pipe.fxaaPass.material.uniforms['resolution'].value.set(
+      1 / Math.max(1, Math.floor(w * targetDpr)),
+      1 / Math.max(1, Math.floor(h * targetDpr))
+    );
+  }
+
+  private disposeLayerPipeline(pipe: LayerPostPipeline | null) {
+    if (!pipe) return;
+    pipe.fxaaPass.dispose();
+    pipe.outputPass.dispose();
+    pipe.motionBlurPass.dispose();
+    pipe.bloomPass.dispose();
+    pipe.renderPass.dispose();
+    pipe.stageDepthPass.dispose();
+    pipe.composer.dispose();
+  }
+
+  private syncComposerSize(w: number, h: number, targetDpr: number) {
+    this.resizeLayerPipeline(this.mainPipeline, w, h, targetDpr);
+    this.resizeLayerPipeline(this.modelsPipeline, w, h, targetDpr);
   }
 
   get activeCharacter(): SceneCharacterSlot | null {
@@ -976,6 +1274,9 @@ export class MMDStageEngine {
     syncAnatomyUniforms(uniforms, model.anatomy, model.modelHeight, bodyProportions);
 
     this.scene.add(model.root);
+    model.root.traverse((o) => {
+      o.layers.set(0);
+    });
     model.root.updateMatrixWorld(true);
 
     const cappedIks = model.iks.map((ik) => ({
@@ -1153,6 +1454,8 @@ export class MMDStageEngine {
     if (!slot) return;
     this.activeCharacterId = slot.id;
     this.hasPrevFollowPos = false;
+    this.hasPrevAutoCenter = false;
+    this.hasPrevParentTransform = false;
     this.updateActiveSelectionRing();
     this.callbacks.onCastChanged?.(this.getCastSummaries(), slot.id, slot.model);
   }
@@ -1348,6 +1651,26 @@ export class MMDStageEngine {
 
   private onCameraControlStart = () => {
     this.camTransitionActive = false;
+    this.camPendingTransitionCommit = false;
+    if (this.camOrbitCommitTimer !== null) {
+      window.clearTimeout(this.camOrbitCommitTimer);
+      this.camOrbitCommitTimer = null;
+    }
+    if (!this.isApplyingCamHistory) {
+      this.commitCameraSnapshot();
+    }
+  };
+
+  private onCameraControlEnd = () => {
+    if (this.isApplyingCamHistory) return;
+    if (this.camOrbitCommitTimer !== null) {
+      window.clearTimeout(this.camOrbitCommitTimer);
+    }
+    this.camOrbitCommitTimer = window.setTimeout(() => {
+      this.camOrbitCommitTimer = null;
+      this.commitCameraSnapshot();
+    }, 180);
+    this.notifyCameraHistory(false);
   };
 
   private projectRayToFloor(clientX: number, clientY: number, planeHeight: number, out: THREE.Vector3): boolean {
@@ -1755,6 +2078,145 @@ export class MMDStageEngine {
     }
   }
 
+  setShadersPlus(cfg: ShadersPlusConfig) {
+    const prev = this.shadersPlus;
+    this.shadersPlus = {
+      models: { ...cfg.models },
+      stage: { ...cfg.stage },
+    };
+    const mActive = cfg.models.bloomEnabled || cfg.models.motionBlurEnabled;
+    const sActive = cfg.stage.bloomEnabled || cfg.stage.motionBlurEnabled;
+    if (this.mainPipeline) {
+      const mainTargetCfg = !sActive && mActive ? cfg.models : cfg.stage;
+      this.syncLayerPipelineSettings(this.mainPipeline, mainTargetCfg);
+      if (
+        (!prev.stage.motionBlurEnabled && cfg.stage.motionBlurEnabled) ||
+        (!prev.models.motionBlurEnabled && cfg.models.motionBlurEnabled)
+      ) {
+        this.mainPipeline.motionBlurPass.reset();
+      }
+    }
+    if (this.modelsPipeline) {
+      this.syncLayerPipelineSettings(this.modelsPipeline, cfg.models);
+      if (!prev.models.motionBlurEnabled && cfg.models.motionBlurEnabled) {
+        this.modelsPipeline.motionBlurPass.reset();
+      }
+    }
+  }
+
+  loadBuiltinStage(preset: 'cyber_arena' | 'idol_concert') {
+    const stage = preset === 'cyber_arena' ? createCyberArenaStage() : createIdolConcertStage();
+    this.mountStage(stage);
+    return stage;
+  }
+
+  loadBinaryStage(
+    buffer: ArrayBuffer,
+    fileName: string,
+    textures: Map<string, THREE.Texture>,
+    cacheId?: string
+  ) {
+    const stage = parseStageFile(buffer, fileName, textures, cacheId);
+    this.mountStage(stage);
+    return stage;
+  }
+
+  private mountStage(stage: LoadedMMDStage) {
+    if (this.customStage) {
+      disposeStage(this.customStage, this.scene);
+      this.customStage = null;
+    }
+    this.customStage = stage;
+    this.scene.add(stage.root);
+    this.stageSettings = {
+      ...this.stageSettings,
+      activeStageId: stage.cacheId ?? stage.id,
+      stageName: stage.name,
+      visible: true,
+      posX: 0,
+      posY: 0,
+      posZ: 0,
+      rotationY: 0,
+      scale: 1.0,
+    };
+    this.applyStageTransformAndFlags();
+    this.callbacks.onStageChanged?.({
+      id: stage.id,
+      name: stage.name,
+      vertexCount: stage.vertexCount,
+      triangleCount: stage.triangleCount,
+      visible: stage.visible,
+    });
+  }
+
+  clearStage() {
+    if (!this.customStage) return;
+    disposeStage(this.customStage, this.scene);
+    this.customStage = null;
+    this.stageSettings = {
+      ...this.stageSettings,
+      activeStageId: null,
+      stageName: null,
+    };
+    this.setBackdrop(this.currentBackdrop);
+    this.shadowDirty = true;
+    this.callbacks.onStageChanged?.(null);
+  }
+
+  updateStageSettings(next: StageSettings) {
+    this.stageSettings = { ...next };
+    this.applyStageTransformAndFlags();
+  }
+
+  private applyStageTransformAndFlags() {
+    const st = this.customStage;
+    const cfg = this.stageSettings;
+    if (st) {
+      st.visible = cfg.visible;
+      st.posX = cfg.posX;
+      st.posY = cfg.posY;
+      st.posZ = cfg.posZ;
+      st.rotationY = cfg.rotationY;
+      st.scale = cfg.scale;
+      st.hideDefaultFloor = cfg.hideDefaultFloor;
+      st.hideDefaultGrid = cfg.hideDefaultGrid;
+      st.stageShadows = cfg.stageShadows;
+
+      st.root.visible = cfg.visible;
+      st.root.position.set(cfg.posX, cfg.posY, cfg.posZ);
+      st.root.rotation.y = (cfg.rotationY * Math.PI) / 180;
+      st.root.scale.setScalar(cfg.scale);
+      st.root.updateMatrixWorld(true);
+
+      const allowShadow = cfg.stageShadows && this.shadowsEnabled && !this.isSoftwareGl;
+      for (const m of st.meshes) {
+        m.receiveShadow = allowShadow;
+        m.castShadow = allowShadow;
+        m.layers.set(1);
+      }
+    }
+    this.syncStageEnvironmentVisibility();
+    this.shadowDirty = true;
+  }
+
+  private syncStageEnvironmentVisibility() {
+    const hasVisibleStage = Boolean(this.customStage && this.customStage.visible);
+    if (hasVisibleStage) {
+      if (this.stageSettings.hideDefaultFloor || this.currentBackdrop === 'transparent_dark') {
+        this.floorMesh.visible = false;
+      } else {
+        this.floorMesh.visible = true;
+      }
+      if (this.stageSettings.hideDefaultGrid || this.currentBackdrop === 'transparent_dark') {
+        this.gridHelper.visible = false;
+      } else {
+        this.gridHelper.visible = this.showGrid;
+      }
+      // Clear heavy studio fog when a full community stage is visible so distant walls/skydomes stay sharp
+      this.scene.fog = null;
+    }
+  }
+
   setBackdrop(backdrop: StageBackdrop) {
     this.currentBackdrop = backdrop;
     const floorMat = this.floorMesh.material as THREE.MeshLambertMaterial;
@@ -1800,6 +2262,7 @@ export class MMDStageEngine {
       floorMat.color.setHex(0x11141e);
       this.gridHelper.visible = this.showGrid;
     }
+    this.syncStageEnvironmentVisibility();
   }
 
   setShowGrid(show: boolean) {
@@ -1807,6 +2270,7 @@ export class MMDStageEngine {
     if (this.currentBackdrop !== 'transparent_dark' && this.currentBackdrop !== 'midnight_cyclorama') {
       this.gridHelper.visible = show;
     }
+    this.syncStageEnvironmentVisibility();
   }
 
   setShowAxes(show: boolean) {
@@ -1819,6 +2283,13 @@ export class MMDStageEngine {
     this.renderer.shadowMap.enabled = enabled && !this.isSoftwareGl;
     this.keyLight.castShadow = enabled && !this.isSoftwareGl;
     this.floorMesh.receiveShadow = enabled && !this.isSoftwareGl;
+    if (this.customStage) {
+      const allow = enabled && this.stageSettings.stageShadows && !this.isSoftwareGl;
+      for (const m of this.customStage.meshes) {
+        m.receiveShadow = allow;
+        m.castShadow = allow;
+      }
+    }
     this.shadowDirty = true;
   }
 
@@ -1864,6 +2335,7 @@ export class MMDStageEngine {
     if (next < 0) next = dur + (next % dur);
     if (next >= dur) next = next % dur;
     this.currentTime = next;
+    this.hasPrevParentTransform = false;
     this.callbacks.onTimeUpdate?.(this.currentTime, dur);
   }
 
@@ -2075,10 +2547,15 @@ export class MMDStageEngine {
     this.syncCompiledPoseOverrides(slot);
   }
 
-  setCameraMode(mode: CameraViewMode) {
+  setCameraMode(mode: CameraViewMode, skipHistory = false) {
+    if (!skipHistory && mode !== this.cameraMode && !this.isApplyingCamHistory) {
+      this.flushPendingCameraCommits();
+      this.commitCameraSnapshot();
+    }
     this.camTransitionActive = false;
     this.cameraMode = mode;
     this.useVMDCamera = mode === 'vmd';
+    this.hasPrevParentTransform = false;
 
     if (mode === 'free360') {
       this.camera.up.set(0, 1, 0);
@@ -2086,6 +2563,9 @@ export class MMDStageEngine {
       this.controls.update();
     } else {
       this.controls.enabled = false;
+    }
+    if (!skipHistory && !this.isApplyingCamHistory) {
+      this.commitCameraSnapshot();
     }
   }
 
@@ -2095,9 +2575,267 @@ export class MMDStageEngine {
     this.controls.autoRotateSpeed = 2.0;
   }
 
-  setCameraFov(fovDeg: number) {
-    this.camera.fov = THREE.MathUtils.clamp(fovDeg, 16, 85);
+  setCameraFov(fovDeg: number, skipHistory = false) {
+    const nextFov = THREE.MathUtils.clamp(fovDeg, 16, 85);
+    if (!skipHistory && !this.isApplyingCamHistory) {
+      if (this.camFovCommitTimer === null) {
+        this.commitCameraSnapshot();
+      } else {
+        window.clearTimeout(this.camFovCommitTimer);
+      }
+      this.camFovCommitTimer = window.setTimeout(() => {
+        this.camFovCommitTimer = null;
+        this.commitCameraSnapshot();
+      }, 260);
+      this.notifyCameraHistory(false);
+    }
+    this.camera.fov = nextFov;
     this.camera.updateProjectionMatrix();
+  }
+
+  setCameraParentBone(target: CameraParentBone) {
+    if (this.cameraParentBone === target) return;
+    this.cameraParentBone = target;
+    this.hasPrevParentTransform = false;
+    this.hasPrevAutoCenter = false;
+    this.hasPrevFollowPos = false;
+  }
+
+  setCameraParentFollowRot(enabled: boolean) {
+    this.cameraParentFollowRot = enabled;
+    this.hasPrevParentTransform = false;
+  }
+
+  private resolveCameraParentBone(slot: SceneCharacterSlot, target: CameraParentBone): THREE.Bone | null {
+    if (target === 'off') return null;
+    const hb = slot.hitBones;
+    if (target === 'head') {
+      return hb.headBone || slot.bonesByName.get('首') || slot.bonesByName.get('neck') || hb.chestCenterBone;
+    }
+    if (target === 'chest') {
+      return (
+        hb.chestCenterBone ||
+        slot.bonesByName.get('上半身') ||
+        slot.bonesByName.get('upper_body') ||
+        slot.bonesByName.get('spine') ||
+        null
+      );
+    }
+    if (target === 'hips') {
+      return (
+        hb.hipCenterBone ||
+        slot.bonesByName.get('腰') ||
+        slot.bonesByName.get('下半身') ||
+        slot.bonesByName.get('センター') ||
+        slot.bonesByName.get('pelvis') ||
+        slot.bonesByName.get('hips') ||
+        null
+      );
+    }
+    if (target === 'hand_l') {
+      return (
+        slot.bonesByName.get('左手首') ||
+        slot.bonesByName.get('左手') ||
+        slot.bonesByName.get('hand_l') ||
+        slot.bonesByName.get('wrist_l') ||
+        slot.bonesByName.get('l_hand') ||
+        hb.elbowLeftBone ||
+        hb.armLeftBone
+      );
+    }
+    if (target === 'hand_r') {
+      return (
+        slot.bonesByName.get('右手首') ||
+        slot.bonesByName.get('右手') ||
+        slot.bonesByName.get('hand_r') ||
+        slot.bonesByName.get('wrist_r') ||
+        slot.bonesByName.get('r_hand') ||
+        hb.elbowRightBone ||
+        hb.armRightBone
+      );
+    }
+    return null;
+  }
+
+  private captureCameraHistorySnapshot(): CameraHistorySnapshot {
+    let relToParent = false;
+    let relPosX = 0;
+    let relPosY = 0;
+    let relPosZ = 0;
+    let relTargetX = 0;
+    let relTargetY = 0;
+    let relTargetZ = 0;
+    if (this.cameraParentBone !== 'off' && this.activeCharacter) {
+      const parentBone = this.resolveCameraParentBone(this.activeCharacter, this.cameraParentBone);
+      if (parentBone) {
+        parentBone.getWorldPosition(_parentCurrPos);
+        relToParent = true;
+        relPosX = this.camera.position.x - _parentCurrPos.x;
+        relPosY = this.camera.position.y - _parentCurrPos.y;
+        relPosZ = this.camera.position.z - _parentCurrPos.z;
+        relTargetX = this.controls.target.x - _parentCurrPos.x;
+        relTargetY = this.controls.target.y - _parentCurrPos.y;
+        relTargetZ = this.controls.target.z - _parentCurrPos.z;
+      }
+    }
+    return {
+      posX: this.camera.position.x,
+      posY: this.camera.position.y,
+      posZ: this.camera.position.z,
+      targetX: this.controls.target.x,
+      targetY: this.controls.target.y,
+      targetZ: this.controls.target.z,
+      fov: this.camera.fov,
+      cameraMode: this.cameraMode,
+      relToParent,
+      relPosX,
+      relPosY,
+      relPosZ,
+      relTargetX,
+      relTargetY,
+      relTargetZ,
+    };
+  }
+
+  private areSnapshotsEqual(a: CameraHistorySnapshot, b: CameraHistorySnapshot): boolean {
+    if (a.cameraMode !== b.cameraMode) return false;
+    if (Math.abs(a.fov - b.fov) > 0.15) return false;
+    const dxP = a.posX - b.posX;
+    const dyP = a.posY - b.posY;
+    const dzP = a.posZ - b.posZ;
+    const dxT = a.targetX - b.targetX;
+    const dyT = a.targetY - b.targetY;
+    const dzT = a.targetZ - b.targetZ;
+    return dxP * dxP + dyP * dyP + dzP * dzP < 1e-4 && dxT * dxT + dyT * dyT + dzT * dzT < 1e-4;
+  }
+
+  private notifyCameraHistory(includeState = false) {
+    this.callbacks.onCameraHistoryChange?.(
+      this.canUndoCamera(),
+      this.canRedoCamera(),
+      includeState ? this.camera.fov : undefined,
+      includeState ? this.cameraMode : undefined
+    );
+  }
+
+  private flushPendingCameraCommits() {
+    let flushed = false;
+    if (this.camOrbitCommitTimer !== null) {
+      window.clearTimeout(this.camOrbitCommitTimer);
+      this.camOrbitCommitTimer = null;
+      flushed = true;
+    }
+    if (this.camFovCommitTimer !== null) {
+      window.clearTimeout(this.camFovCommitTimer);
+      this.camFovCommitTimer = null;
+      flushed = true;
+    }
+    if (flushed) {
+      this.commitCameraSnapshot();
+    }
+  }
+
+  private commitCameraSnapshot() {
+    if (this.isApplyingCamHistory) return;
+    const snap = this.captureCameraHistorySnapshot();
+    const cur = this.camHistoryIdx >= 0 ? this.camHistory[this.camHistoryIdx] : null;
+    if (cur && this.areSnapshotsEqual(cur, snap)) {
+      this.notifyCameraHistory(false);
+      return;
+    }
+    if (this.camHistoryIdx < this.camHistory.length - 1) {
+      this.camHistory.splice(this.camHistoryIdx + 1);
+    }
+    this.camHistory.push(snap);
+    if (this.camHistory.length > 40) {
+      this.camHistory.shift();
+    }
+    this.camHistoryIdx = this.camHistory.length - 1;
+    this.notifyCameraHistory(false);
+  }
+
+  private applyCameraHistorySnapshot(snap: CameraHistorySnapshot) {
+    this.isApplyingCamHistory = true;
+    try {
+      this.camTransitionActive = false;
+      this.camPendingTransitionCommit = false;
+      this.cameraMode = snap.cameraMode;
+      this.useVMDCamera = snap.cameraMode === 'vmd';
+      this.camera.fov = snap.fov;
+      this.camera.up.set(0, 1, 0);
+      this.camera.updateProjectionMatrix();
+
+      let appliedParent = false;
+      if (snap.relToParent && this.cameraParentBone !== 'off' && this.activeCharacter) {
+        const parentBone = this.resolveCameraParentBone(this.activeCharacter, this.cameraParentBone);
+        if (parentBone) {
+          parentBone.getWorldPosition(_parentCurrPos);
+          this.camera.position.set(
+            _parentCurrPos.x + snap.relPosX,
+            _parentCurrPos.y + snap.relPosY,
+            _parentCurrPos.z + snap.relPosZ
+          );
+          this.controls.target.set(
+            _parentCurrPos.x + snap.relTargetX,
+            _parentCurrPos.y + snap.relTargetY,
+            _parentCurrPos.z + snap.relTargetZ
+          );
+          appliedParent = true;
+        }
+      }
+      if (!appliedParent) {
+        this.camera.position.set(snap.posX, snap.posY, snap.posZ);
+        this.controls.target.set(snap.targetX, snap.targetY, snap.targetZ);
+      }
+
+      this.controls.enabled =
+        this.cameraMode === 'free360' && !(this.customCameraEnabled && this.customCameraPlaying);
+      this.controls.update();
+      this.camera.updateMatrixWorld();
+      this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
+      this.hasPrevAutoCenter = false;
+      this.hasPrevFollowPos = false;
+      this.hasPrevParentTransform = false;
+    } finally {
+      this.isApplyingCamHistory = false;
+    }
+    this.notifyCameraHistory(true);
+  }
+
+  canUndoCamera(): boolean {
+    return (
+      this.camHistoryIdx > 0 ||
+      this.camOrbitCommitTimer !== null ||
+      this.camFovCommitTimer !== null
+    );
+  }
+
+  canRedoCamera(): boolean {
+    return this.camHistoryIdx >= 0 && this.camHistoryIdx < this.camHistory.length - 1;
+  }
+
+  undoCamera(): { ok: boolean; fov: number; cameraMode: CameraViewMode } | null {
+    this.flushPendingCameraCommits();
+    if (this.camHistoryIdx <= 0) {
+      this.notifyCameraHistory(false);
+      return null;
+    }
+    this.camHistoryIdx -= 1;
+    const snap = this.camHistory[this.camHistoryIdx];
+    this.applyCameraHistorySnapshot(snap);
+    return { ok: true, fov: snap.fov, cameraMode: snap.cameraMode };
+  }
+
+  redoCamera(): { ok: boolean; fov: number; cameraMode: CameraViewMode } | null {
+    this.flushPendingCameraCommits();
+    if (this.camHistoryIdx >= this.camHistory.length - 1) {
+      this.notifyCameraHistory(false);
+      return null;
+    }
+    this.camHistoryIdx += 1;
+    const snap = this.camHistory[this.camHistoryIdx];
+    this.applyCameraHistorySnapshot(snap);
+    return { ok: true, fov: snap.fov, cameraMode: snap.cameraMode };
   }
 
   setCameraFollowActive(enabled: boolean) {
@@ -2263,6 +3001,9 @@ export class MMDStageEngine {
   }
 
   previewCustomKeyframe(kf: CustomCameraKeyframe) {
+    this.flushPendingCameraCommits();
+    this.commitCameraSnapshot();
+
     const active = this.activeCharacter;
     const h = (active?.model.modelHeight || 1.65) * (active?.scale || 1);
     const cx = active?.posX || 0;
@@ -2271,7 +3012,7 @@ export class MMDStageEngine {
     const charRotY = active?.rotationY || 0;
 
     if (this.cameraMode === 'vmd') {
-      this.setCameraMode('free360');
+      this.setCameraMode('free360', true);
     }
 
     const dist = kf.distance * (h / 1.65);
@@ -2290,8 +3031,9 @@ export class MMDStageEngine {
       Math.max(-0.42, _camGoalTarget.y + Math.sin(pitchRad) * dist),
       _camGoalTarget.z + Math.cos(yawRad) * horiz
     );
-    this.setCameraFov(kf.fov);
+    this.setCameraFov(kf.fov, true);
     this.camTransitionActive = true;
+    this.camPendingTransitionCommit = true;
   }
 
   focusCharacterFace(characterId?: string) {
@@ -2299,8 +3041,11 @@ export class MMDStageEngine {
       ? this.characters.find((c) => c.id === characterId)
       : this.activeCharacter;
     if (!slot) return;
+    this.flushPendingCameraCommits();
+    this.commitCameraSnapshot();
+
     if (this.cameraMode === 'vmd') {
-      this.setCameraMode('free360');
+      this.setCameraMode('free360', true);
     }
     const h = (slot.model.modelHeight || 1.65) * slot.scale;
     const headY = slot.posY + h * 0.85;
@@ -2310,9 +3055,13 @@ export class MMDStageEngine {
     const cosY = Math.cos(slot.rotationY);
     _camGoalPos.set(slot.posX + sinY * 0.72, headY + 0.04, slot.posZ + cosY * 0.72);
     this.camTransitionActive = true;
+    this.camPendingTransitionCommit = true;
   }
 
   setCameraPreset(preset: CameraPreset) {
+    this.flushPendingCameraCommits();
+    this.commitCameraSnapshot();
+
     const cfg = this.cameraPresetConfigs[preset] || cloneDefaultCameraPresets()[preset];
     const active = this.activeCharacter;
     const h = (active?.model.modelHeight || 1.65) * (active?.scale || 1);
@@ -2328,7 +3077,7 @@ export class MMDStageEngine {
     const targetY = cy + h * cfg.targetYFrac;
 
     if (this.cameraMode === 'vmd') {
-      this.setCameraMode('free360');
+      this.setCameraMode('free360', true);
     }
 
     const cosC = Math.cos(charRotY);
@@ -2348,16 +3097,22 @@ export class MMDStageEngine {
       _camGoalTarget.z + Math.cos(yawRad) * horiz
     );
 
-    this.setCameraFov(cfg.fov);
+    this.setCameraFov(cfg.fov, true);
     this.camTransitionActive = true;
+    this.camPendingTransitionCommit = true;
   }
 
   resetCameraView() {
+    this.flushPendingCameraCommits();
+    this.commitCameraSnapshot();
+
     const h = this.model?.modelHeight || 1.65;
     const spread = this.characters.length > 1 ? 1 + (this.characters.length - 1) * 0.24 : 1;
     this.camTransitionActive = false;
+    this.camPendingTransitionCommit = false;
     this.activePresetOffsetX = 0;
-    this.setCameraMode('free360');
+    this.hasPrevParentTransform = false;
+    this.setCameraMode('free360', true);
     this.camera.fov = 40;
     this.camera.up.set(0, 1, 0);
     this.camera.updateProjectionMatrix();
@@ -2368,6 +3123,7 @@ export class MMDStageEngine {
     this.controls.target.set(tx, ty, tz);
     this.camera.position.set(tx, ty + h * 0.12, tz + h * 1.68 * spread);
     this.controls.update();
+    this.commitCameraSnapshot();
   }
 
   capturePNG(transparentBg: boolean): string {
@@ -2554,6 +3310,20 @@ export class MMDStageEngine {
       if (this.disposed) return;
 
       const now = performance.now();
+      if (
+        this.performanceMode === 'native_max' &&
+        this.maxDprFpsLock > 0 &&
+        !this.isExportRecording
+      ) {
+        const targetIntervalMs = 1000 / this.maxDprFpsLock;
+        const elapsedSinceRender = now - this.lastRenderTickMs;
+        if (this.lastRenderTickMs > 0 && elapsedSinceRender < targetIntervalMs - 1.5) {
+          this.frameId = requestAnimationFrame(tick);
+          return;
+        }
+      }
+      this.lastRenderTickMs = now;
+
       const rawDt = Math.min((now - this.lastTickMs) / 1000, 0.05);
       this.lastTickMs = now;
       const dt = rawDt * this.playbackSpeed;
@@ -2569,16 +3339,24 @@ export class MMDStageEngine {
         if (this.performanceMode === 'helio_60fps' && !this.isSoftwareGl && !this.isExportRecording) {
           const avgFrameMs = fpsElapsed / Math.max(1, this.fpsFrameCount);
           const nativeDpr = window.devicePixelRatio || 1;
-          const maxCap = this.isMobileDevice ? Math.min(nativeDpr, 1.55) : Math.min(nativeDpr, 1.85);
+          const rw = this.container.clientWidth || window.innerWidth;
+          const rh = this.container.clientHeight || window.innerHeight;
+          const isPortrait = rh > rw;
+          const minFloor = this.isMobileDevice ? (isPortrait ? 0.94 : 1.00) : isPortrait ? 1.00 : 1.05;
+          const maxCap = this.isMobileDevice
+            ? Math.min(nativeDpr, isPortrait ? 1.30 : 1.55)
+            : Math.min(nativeDpr, 1.85);
           let nextScale = this.dynamicDprScale;
-          if (avgFrameMs > 17.6 && this.dynamicDprScale > 1.0) {
-            nextScale = Math.max(1.0, +(this.dynamicDprScale - 0.12).toFixed(2));
-          } else if (avgFrameMs < 13.0 && this.dynamicDprScale < maxCap) {
-            nextScale = Math.min(maxCap, +(this.dynamicDprScale + 0.08).toFixed(2));
+          if (avgFrameMs > 17.6 && this.dynamicDprScale > minFloor) {
+            nextScale = Math.max(minFloor, +(this.dynamicDprScale - 0.08).toFixed(2));
+          } else if (avgFrameMs < 13.5 && this.dynamicDprScale < maxCap) {
+            nextScale = Math.min(maxCap, +(this.dynamicDprScale + 0.06).toFixed(2));
           }
-          if (Math.abs(nextScale - this.dynamicDprScale) >= 0.05) {
+          if (Math.abs(nextScale - this.dynamicDprScale) >= 0.04) {
             this.dynamicDprScale = nextScale;
-            this.renderer.setPixelRatio(this.computeTargetPixelRatio());
+            const targetDpr = this.computeTargetPixelRatio();
+            this.renderer.setPixelRatio(targetDpr);
+            this.syncComposerSize(rw, rh, targetDpr);
           }
         }
 
@@ -2659,6 +3437,10 @@ export class MMDStageEngine {
             this.camera.position.copy(_camGoalPos);
             this.controls.target.copy(_camGoalTarget);
             this.camTransitionActive = false;
+            if (this.camPendingTransitionCommit) {
+              this.camPendingTransitionCommit = false;
+              this.commitCameraSnapshot();
+            }
           }
         }
         this.controls.update();
@@ -3027,52 +3809,102 @@ export class MMDStageEngine {
         }
       }
 
-      // Keep model(s) centered on screen cleanly (works even without Camera Motion Creator)
-      if (this.autoCenterMode !== 'off' && !hasCustomCamActive) {
-        const liveCenter = this.computeLiveStageCenter(_liveCenter);
-        if (liveCenter) {
-          if (this.useVMDCamera) {
-            // Even under external VMD Camera, softly keep the model inside the center of the screen
-            _camViewFwd.subVectors(liveCenter, this.camera.position);
-            if (_camViewFwd.lengthSq() > 0.01) {
-              this.camera.lookAt(liveCenter);
-            }
-          } else if (!this.camTransitionActive) {
-            if (!this.hasPrevAutoCenter) {
-              this.prevAutoCenter.copy(liveCenter);
-              this.hasPrevAutoCenter = true;
-            }
-            const dX = liveCenter.x - this.prevAutoCenter.x;
-            const dY = liveCenter.y - this.prevAutoCenter.y;
-            const dZ = liveCenter.z - this.prevAutoCenter.z;
-            if (Math.abs(dX) > 1e-4 || Math.abs(dZ) > 1e-4 || Math.abs(dY) > 1e-4) {
-              this.controls.target.x += dX;
-              this.controls.target.y += dY;
-              this.controls.target.z += dZ;
-              this.camera.position.x += dX;
-              this.camera.position.y += dY;
-              this.camera.position.z += dZ;
-            }
-            this.prevAutoCenter.copy(liveCenter);
-          }
-        }
-      } else if (this.followActiveChar && !this.useVMDCamera && !hasCustomCamActive && this.activeCharacter) {
+      // External Parent Camera (attach camera to follow a specific bone on active character)
+      if (
+        this.cameraParentBone !== 'off' &&
+        !this.useVMDCamera &&
+        this.cameraMode === 'free360' &&
+        !hasCustomCamActive &&
+        !this.camTransitionActive
+      ) {
         const ac = this.activeCharacter;
-        if (!this.hasPrevFollowPos) {
-          this.prevFollowPos.set(ac.posX, ac.posY, ac.posZ);
-          this.hasPrevFollowPos = true;
-        } else {
-          _followCharDelta.set(
-            ac.posX - this.prevFollowPos.x,
-            ac.posY - this.prevFollowPos.y,
-            ac.posZ - this.prevFollowPos.z
-          );
-          if (_followCharDelta.lengthSq() > 1e-7) {
-            this.controls.target.add(_followCharDelta);
-            this.camera.position.add(_followCharDelta);
-            this.controls.update();
+        const parentBone = ac && ac.visible ? this.resolveCameraParentBone(ac, this.cameraParentBone) : null;
+        if (ac && parentBone) {
+          parentBone.getWorldPosition(_parentCurrPos);
+          parentBone.getWorldQuaternion(_parentCurrQuat);
+          const timeJumped = Math.abs(this.currentTime - this.prevParentTime) > 0.18;
+          const posJumped =
+            this.hasPrevParentTransform &&
+            _parentCurrPos.distanceToSquared(this.prevParentPos) > 0.25;
+          if (!this.hasPrevParentTransform || this.prevParentSlotId !== ac.id || timeJumped || posJumped) {
+            this.prevParentPos.copy(_parentCurrPos);
+            this.prevParentQuat.copy(_parentCurrQuat);
+            this.prevParentSlotId = ac.id;
+            this.prevParentTime = this.currentTime;
+            this.hasPrevParentTransform = true;
+          } else {
+            if (this.cameraParentFollowRot) {
+              _parentInvPrevQ.copy(this.prevParentQuat).invert();
+              _parentDeltaQ.copy(_parentCurrQuat).multiply(_parentInvPrevQ);
+              _parentRelVec.subVectors(this.camera.position, this.prevParentPos).applyQuaternion(_parentDeltaQ);
+              this.camera.position.copy(_parentCurrPos).add(_parentRelVec);
+              _parentRelVec.subVectors(this.controls.target, this.prevParentPos).applyQuaternion(_parentDeltaQ);
+              this.controls.target.copy(_parentCurrPos).add(_parentRelVec);
+            } else {
+              _parentDeltaPos.subVectors(_parentCurrPos, this.prevParentPos);
+              this.camera.position.add(_parentDeltaPos);
+              this.controls.target.add(_parentDeltaPos);
+            }
+            this.prevParentPos.copy(_parentCurrPos);
+            this.prevParentQuat.copy(_parentCurrQuat);
+            this.prevParentTime = this.currentTime;
+            this.camera.updateMatrixWorld();
+            this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
           }
-          this.prevFollowPos.set(ac.posX, ac.posY, ac.posZ);
+        } else {
+          this.hasPrevParentTransform = false;
+        }
+        this.hasPrevAutoCenter = false;
+        this.hasPrevFollowPos = false;
+      } else {
+        this.hasPrevParentTransform = false;
+        // Keep model(s) centered on screen cleanly (works even without Camera Motion Creator)
+        if (this.autoCenterMode !== 'off' && !hasCustomCamActive) {
+          const liveCenter = this.computeLiveStageCenter(_liveCenter);
+          if (liveCenter) {
+            if (this.useVMDCamera) {
+              // Even under external VMD Camera, softly keep the model inside the center of the screen
+              _camViewFwd.subVectors(liveCenter, this.camera.position);
+              if (_camViewFwd.lengthSq() > 0.01) {
+                this.camera.lookAt(liveCenter);
+              }
+            } else if (!this.camTransitionActive) {
+              if (!this.hasPrevAutoCenter) {
+                this.prevAutoCenter.copy(liveCenter);
+                this.hasPrevAutoCenter = true;
+              }
+              const dX = liveCenter.x - this.prevAutoCenter.x;
+              const dY = liveCenter.y - this.prevAutoCenter.y;
+              const dZ = liveCenter.z - this.prevAutoCenter.z;
+              if (Math.abs(dX) > 1e-4 || Math.abs(dZ) > 1e-4 || Math.abs(dY) > 1e-4) {
+                this.controls.target.x += dX;
+                this.controls.target.y += dY;
+                this.controls.target.z += dZ;
+                this.camera.position.x += dX;
+                this.camera.position.y += dY;
+                this.camera.position.z += dZ;
+              }
+              this.prevAutoCenter.copy(liveCenter);
+            }
+          }
+        } else if (this.followActiveChar && !this.useVMDCamera && !hasCustomCamActive && this.activeCharacter) {
+          const ac = this.activeCharacter;
+          if (!this.hasPrevFollowPos) {
+            this.prevFollowPos.set(ac.posX, ac.posY, ac.posZ);
+            this.hasPrevFollowPos = true;
+          } else {
+            _followCharDelta.set(
+              ac.posX - this.prevFollowPos.x,
+              ac.posY - this.prevFollowPos.y,
+              ac.posZ - this.prevFollowPos.z
+            );
+            if (_followCharDelta.lengthSq() > 1e-7) {
+              this.controls.target.add(_followCharDelta);
+              this.camera.position.add(_followCharDelta);
+              this.controls.update();
+            }
+            this.prevFollowPos.set(ac.posX, ac.posY, ac.posZ);
+          }
         }
       }
 
@@ -3089,8 +3921,11 @@ export class MMDStageEngine {
         this.recordingFrameSkip = !this.recordingFrameSkip;
       }
 
+      this.shadowFrameParity = !this.shadowFrameParity;
       if (this.renderer.shadowMap.enabled) {
-        if (this.isPlaying || this.holdGesture.holdActive || this.swipeDriveActive || this.shadowDirty) {
+        const isHalfRateShadow = this.performanceMode === 'helio_60fps' && this.isMobileDevice;
+        const allowShadowTick = !isHalfRateShadow || this.shadowFrameParity || this.shadowDirty;
+        if (allowShadowTick && (this.isPlaying || this.holdGesture.holdActive || this.swipeDriveActive || this.shadowDirty)) {
           if (!this.isExportRecording || this.recordingFrameSkip || this.shadowDirty) {
             this.renderer.shadowMap.needsUpdate = true;
             this.shadowDirty = false;
@@ -3098,7 +3933,167 @@ export class MMDStageEngine {
         }
       }
 
-      this.renderer.render(this.scene, this.camera);
+      // Scale camera.near gently with zoom distance so depth buffer precision stays sharp when zoomed out
+      const acForNear = this.activeCharacter;
+      if (this.useVMDCamera && acForNear) {
+        _nearRefPos.set(acForNear.posX, acForNear.posY + 0.85, acForNear.posZ);
+      } else {
+        _nearRefPos.copy(this.controls.target);
+      }
+      const camDistToFocus = this.camera.position.distanceTo(_nearRefPos);
+      const desiredNear = THREE.MathUtils.clamp(0.08 + Math.max(0, camDistToFocus - 1.6) * 0.048, 0.08, 0.85);
+      if (Math.abs(desiredNear - this.camera.near) > 0.015) {
+        this.camera.near = desiredNear;
+        this.camera.updateProjectionMatrix();
+      }
+
+      const sp = this.shadersPlus;
+      const mCfg = sp.models;
+      const sCfg = sp.stage;
+      const mActive = (mCfg.bloomEnabled || mCfg.motionBlurEnabled) && !this.isSoftwareGl;
+      const sActive = (sCfg.bloomEnabled || sCfg.motionBlurEnabled) && !this.isSoftwareGl;
+
+      if (mActive || sActive) {
+        const quad = this.ensureCompositeQuad();
+        if (!this.mainPipeline) {
+          this.mainPipeline = this.createLayerPipeline(sActive ? sCfg : mCfg);
+        }
+
+        if (mActive && sActive && sameLayerPostSettings(mCfg, sCfg)) {
+          // Fast unified single-pass render when Models & Stage use identical Bloom/Blur parameters
+          this.syncLayerPipelineSettings(this.mainPipeline, mCfg);
+          this.mainPipeline.stageDepthPass.enabled = false;
+          this.mainPipeline.renderPass.clear = true;
+          this.mainPipeline.renderPass.clearColor = null;
+          this.mainPipeline.renderPass.clearAlpha = null;
+          this.mainPipeline.fxaaPass.enabled = true;
+          this.camera.layers.enableAll();
+          this.mainPipeline.composer.renderToScreen = true;
+          this.mainPipeline.composer.render();
+        } else if (mActive && sActive) {
+          // Independent Models + Stage Post-Processing passes (each with its own Bloom & Motion Blur!)
+          if (!this.modelsPipeline) {
+            this.modelsPipeline = this.createLayerPipeline(mCfg);
+          }
+
+          // 1. Render Stage (Layer 1) with Stage's own Bloom/Blur -> blit to canvas
+          this.syncLayerPipelineSettings(this.mainPipeline, sCfg);
+          this.mainPipeline.stageDepthPass.enabled = false;
+          this.mainPipeline.renderPass.clear = true;
+          this.mainPipeline.renderPass.clearColor = null;
+          this.mainPipeline.renderPass.clearAlpha = null;
+          this.mainPipeline.fxaaPass.enabled = true;
+          this.camera.layers.set(1);
+          this.mainPipeline.composer.renderToScreen = false;
+          this.mainPipeline.composer.render();
+
+          const blitMat = quad.material as THREE.ShaderMaterial;
+          blitMat.transparent = false;
+          blitMat.premultipliedAlpha = false;
+          blitMat.blending = THREE.NoBlending;
+          blitMat.uniforms.tDiffuse.value = this.mainPipeline.composer.readBuffer.texture;
+          this.renderer.setRenderTarget(null);
+          this.renderer.clear();
+          quad.render(this.renderer);
+
+          // 2. Render Models (Layer 0) with Stage Depth Occlusion & Models' own Bloom/Blur
+          this.syncLayerPipelineSettings(this.modelsPipeline, mCfg);
+          const savedBg = this.scene.background;
+          const savedFog = this.scene.fog;
+          this.scene.background = null;
+          this.scene.fog = null;
+          this.modelsPipeline.stageDepthPass.enabled = true;
+          this.modelsPipeline.renderPass.clear = false;
+          this.modelsPipeline.renderPass.clearColor = null;
+          this.modelsPipeline.renderPass.clearAlpha = null;
+          this.modelsPipeline.fxaaPass.enabled = false;
+
+          this.camera.layers.set(0);
+          this.modelsPipeline.composer.renderToScreen = false;
+          this.modelsPipeline.composer.render();
+
+          this.scene.background = savedBg;
+          this.scene.fog = savedFog;
+
+          // 3. Premultiplied alpha composite Models over post-processed Stage
+          blitMat.transparent = true;
+          blitMat.premultipliedAlpha = true;
+          blitMat.blending = THREE.NormalBlending;
+          blitMat.uniforms.tDiffuse.value = this.modelsPipeline.composer.readBuffer.texture;
+          this.renderer.setRenderTarget(null);
+          quad.render(this.renderer);
+          this.camera.layers.enableAll();
+        } else if (mActive) {
+          // Models Only: crisp native MSAA Stage + depth-occluded post-processed Models on top
+          this.camera.layers.set(1);
+          this.renderer.setRenderTarget(null);
+          this.renderer.clear();
+          this.renderer.render(this.scene, this.camera);
+
+          this.syncLayerPipelineSettings(this.mainPipeline, mCfg);
+          const savedBg = this.scene.background;
+          const savedFog = this.scene.fog;
+          this.scene.background = null;
+          this.scene.fog = null;
+          this.mainPipeline.stageDepthPass.enabled = true;
+          this.mainPipeline.renderPass.clear = false;
+          this.mainPipeline.renderPass.clearColor = null;
+          this.mainPipeline.renderPass.clearAlpha = null;
+          this.mainPipeline.fxaaPass.enabled = false;
+
+          this.camera.layers.set(0);
+          this.mainPipeline.composer.renderToScreen = false;
+          this.mainPipeline.composer.render();
+
+          this.scene.background = savedBg;
+          this.scene.fog = savedFog;
+
+          const blitMat = quad.material as THREE.ShaderMaterial;
+          blitMat.transparent = true;
+          blitMat.premultipliedAlpha = true;
+          blitMat.blending = THREE.NormalBlending;
+          blitMat.uniforms.tDiffuse.value = this.mainPipeline.composer.readBuffer.texture;
+          this.renderer.setRenderTarget(null);
+          quad.render(this.renderer);
+          this.camera.layers.enableAll();
+        } else {
+          // Stage Only: post-processed Stage + crisp native MSAA Models on top
+          this.syncLayerPipelineSettings(this.mainPipeline, sCfg);
+          this.mainPipeline.stageDepthPass.enabled = false;
+          this.mainPipeline.renderPass.clear = true;
+          this.mainPipeline.renderPass.clearColor = null;
+          this.mainPipeline.renderPass.clearAlpha = null;
+          this.mainPipeline.fxaaPass.enabled = true;
+          this.camera.layers.set(1);
+          this.mainPipeline.composer.renderToScreen = false;
+          this.mainPipeline.composer.render();
+
+          const blitMat = quad.material as THREE.ShaderMaterial;
+          blitMat.transparent = false;
+          blitMat.premultipliedAlpha = false;
+          blitMat.blending = THREE.NoBlending;
+          blitMat.uniforms.tDiffuse.value = this.mainPipeline.composer.readBuffer.texture;
+          this.renderer.setRenderTarget(null);
+          this.renderer.clear();
+          quad.render(this.renderer);
+
+          const savedBg = this.scene.background;
+          const savedFog = this.scene.fog;
+          this.scene.background = null;
+          this.scene.fog = null;
+          this.camera.layers.set(0);
+          this.renderer.autoClear = false;
+          this.renderer.clearDepth();
+          this.renderer.render(this.scene, this.camera);
+          this.renderer.autoClear = true;
+          this.scene.background = savedBg;
+          this.scene.fog = savedFog;
+          this.camera.layers.enableAll();
+        }
+      } else {
+        this.camera.layers.enableAll();
+        this.renderer.render(this.scene, this.camera);
+      }
 
       if (this.isExportRecording && this.activeRecordTrack?.requestFrame) {
         if (this.recordingTargetFps >= 60 || this.recordingFrameSkip) {
@@ -3139,8 +4134,10 @@ export class MMDStageEngine {
     const h = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(this.computeTargetPixelRatio());
+    const targetDpr = this.computeTargetPixelRatio();
+    this.renderer.setPixelRatio(targetDpr);
     this.renderer.setSize(w, h);
+    this.syncComposerSize(w, h, targetDpr);
   };
 
   dispose() {
@@ -3154,14 +4151,32 @@ export class MMDStageEngine {
     this.renderer.domElement.removeEventListener('pointermove', this.onPointerMove);
     this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp);
     this.renderer.domElement.removeEventListener('pointercancel', this.onPointerUp);
+    if (this.camOrbitCommitTimer !== null) {
+      window.clearTimeout(this.camOrbitCommitTimer);
+      this.camOrbitCommitTimer = null;
+    }
+    if (this.camFovCommitTimer !== null) {
+      window.clearTimeout(this.camFovCommitTimer);
+      this.camFovCommitTimer = null;
+    }
     this.controls.removeEventListener('start', this.onCameraControlStart);
+    this.controls.removeEventListener('end', this.onCameraControlEnd);
     this.controls.dispose();
     const allSlots = [...this.characters];
     this.characters = [];
     allSlots.forEach((slot) => this.disposeSlot(slot));
+    if (this.customStage) {
+      disposeStage(this.customStage, this.scene);
+      this.customStage = null;
+    }
     this.contactShadowTex.dispose();
     this.activeCharRing.geometry.dispose();
     (this.activeCharRing.material as THREE.Material).dispose();
+    this.compositeQuad?.dispose();
+    this.disposeLayerPipeline(this.mainPipeline);
+    this.disposeLayerPipeline(this.modelsPipeline);
+    this.mainPipeline = null;
+    this.modelsPipeline = null;
     audioSyncManager.stopProceduralGroove();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {

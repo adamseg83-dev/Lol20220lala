@@ -181,37 +181,50 @@
   }
 }
 
-/* Original RGB: 100% GPU compositor hue rotation on neon elements (avoid double-rotating nested ::after) */
-:root[data-rgb-mode="hue"] .neon-cyan,
-:root[data-rgb-mode="hue"] .neon-pink,
-:root[data-rgb-mode="hue"] .rgb-slider-track {
+/* Original RGB (Accents Only): 100% GPU compositor hue rotation */
+:root[data-rgb-mode="hue"]:not([data-rgb-text="on"]) .neon-cyan,
+:root[data-rgb-mode="hue"]:not([data-rgb-text="on"]) .neon-pink,
+:root[data-rgb-mode="hue"]:not([data-rgb-text="on"]) .rgb-slider-track {
   will-change: filter;
   animation: rgbHueCycle var(--ui-rgb-duration) linear infinite;
 }
 
-:root[data-rgb-mode="hue"] .neon-frame-anim:not(.neon-cyan):not(.neon-pink)::after {
+:root[data-rgb-mode="hue"]:not([data-rgb-text="on"]) .neon-frame-anim:not(.neon-cyan):not(.neon-pink)::after {
   will-change: opacity, filter;
   animation:
     neonBorderPulse var(--ui-pulse-duration) cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite,
     rgbHueCycle var(--ui-rgb-duration) linear infinite;
 }
 
-:root[data-rgb-mode="hue"][data-neon-pulse="off"] .neon-frame-anim:not(.neon-cyan):not(.neon-pink)::after {
+:root[data-rgb-mode="hue"][data-neon-pulse="off"]:not([data-rgb-text="on"]) .neon-frame-anim:not(.neon-cyan):not(.neon-pink)::after {
   animation: rgbHueCycle var(--ui-rgb-duration) linear infinite;
   opacity: 0.78;
 }
 
-:root[data-rgb-mode="hue"] .neon-laser-bar::after {
+:root[data-rgb-mode="hue"]:not([data-rgb-text="on"]) .neon-laser-bar::after {
   will-change: transform, filter;
   animation:
     neonLaserSweep calc(var(--ui-pulse-duration) * 0.9) linear infinite,
     rgbHueCycle var(--ui-rgb-duration) linear infinite;
 }
 
-:root[data-rgb-mode="hue"][data-neon-pulse="off"] .neon-laser-bar::after {
+:root[data-rgb-mode="hue"][data-neon-pulse="off"]:not([data-rgb-text="on"]) .neon-laser-bar::after {
   animation: rgbHueCycle var(--ui-rgb-duration) linear infinite;
   transform: translate3d(55%, 0, 0);
   opacity: 0.45;
+}
+
+/* Original RGB + RGB Text: rotate only 4 top-level UI shells on GPU compositor (0% CPU recalc/repaint) */
+:root[data-rgb-mode="hue"][data-rgb-text="on"] .ui-header-surface,
+:root[data-rgb-mode="hue"][data-rgb-text="on"] .ui-panel-surface,
+:root[data-rgb-mode="hue"][data-rgb-text="on"] .ui-hud-surface,
+:root[data-rgb-mode="hue"][data-rgb-text="on"] .ui-hud-strip {
+  will-change: filter;
+  animation: rgbHueCycle var(--ui-rgb-duration) linear infinite;
+}
+
+:root[data-rgb-mode="hue"][data-rgb-text="on"] .ui-hud-strip .neon-frame-anim::after {
+  animation: neonBorderPulse var(--ui-pulse-duration) cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
 }
 
 /* Isolate each cached dock tab panel in layout/paint/style to prevent cross-tab invalidation */
