@@ -1,0 +1,278 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', system-ui, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+    --ui-text-color: #f4feff;
+    --ui-accent-color: #18ffff;
+    --ui-accent-rgb: 24, 255, 255;
+    --ui-secondary-color: #ff4fd8;
+    --ui-secondary-rgb: 255, 79, 216;
+    --ui-text-glow: 1;
+    --ui-text-shadow: 1;
+    --ui-neon-strong: 1;
+    --ui-panel-bg: rgba(11, 13, 18, 0);
+    --ui-hud-bg: rgba(11, 13, 18, 0.68);
+    --ui-border-opacity: 0.85;
+    --ui-panel-radius: 12px;
+    --ui-hud-scale: 1;
+    --ui-pulse-duration: 4.2s;
+    --ui-rgb-duration: 11s;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #0b0d12;
+    color: var(--ui-text-color);
+    font-family: var(--font-sans);
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp Zero-Blur Neon Ink & Readability (0px blur for locked 60FPS on mobile) */
+.neon-ui {
+  color: var(--ui-text-color);
+  text-shadow: 0 1px 0 rgba(0, 0, 0, calc(0.95 * min(1, var(--ui-text-shadow))));
+}
+
+.neon-cyan {
+  color: var(--ui-accent-color);
+  text-shadow:
+    0 1px 0 rgba(0, 0, 0, calc(0.95 * min(1, var(--ui-text-shadow)))),
+    0 0 0 rgba(var(--ui-accent-rgb), 1);
+}
+
+.neon-pink {
+  color: var(--ui-secondary-color);
+  text-shadow:
+    0 1px 0 rgba(0, 0, 0, calc(0.95 * min(1, var(--ui-text-shadow)))),
+    0 0 0 rgba(var(--ui-secondary-rgb), 1);
+}
+
+.neon-amber {
+  color: #ffe135;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, calc(0.95 * min(1, var(--ui-text-shadow))));
+}
+
+.neon-green {
+  color: #00ffaa;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, calc(0.95 * min(1, var(--ui-text-shadow))));
+}
+
+/* Lightweight readability for 60 FPS live-updating counters */
+.neon-live {
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.96);
+}
+
+/* Customisable Panel & HUD Surfaces (zero backdrop-blur, zero box-shadow bloom) */
+.ui-panel-surface {
+  background-color: var(--ui-panel-bg);
+  border-color: rgba(var(--ui-accent-rgb), calc(var(--ui-border-opacity) * min(1.25, 0.4 + 0.6 * var(--ui-neon-strong))));
+  border-radius: var(--ui-panel-radius);
+}
+
+.ui-header-surface {
+  background-color: var(--ui-panel-bg);
+  border-bottom-color: rgba(var(--ui-accent-rgb), calc(var(--ui-border-opacity) * min(1.25, 0.4 + 0.6 * var(--ui-neon-strong))));
+}
+
+.ui-hud-surface {
+  background-color: var(--ui-hud-bg);
+  border-color: rgba(var(--ui-accent-rgb), calc(var(--ui-border-opacity) * min(1.25, 0.4 + 0.6 * var(--ui-neon-strong))));
+}
+
+/* GPU-compositor-only slow smooth neon glow blink (opacity + transform only, zero blur/repaint lag) */
+@keyframes neonBorderPulse {
+  0%,
+  100% {
+    opacity: 0.24;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes neonLaserSweep {
+  0% {
+    transform: translate3d(-120%, 0, 0);
+  }
+  100% {
+    transform: translate3d(260%, 0, 0);
+  }
+}
+
+.neon-frame-anim {
+  position: relative;
+}
+
+.neon-frame-anim::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1.5px solid rgba(var(--ui-accent-rgb), calc(var(--ui-border-opacity) * min(1.3, 0.4 + 0.6 * var(--ui-neon-strong))));
+  pointer-events: none;
+  will-change: opacity;
+  animation: neonBorderPulse var(--ui-pulse-duration) cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+:root[data-neon-pulse="off"] .neon-frame-anim::after {
+  animation: none;
+  opacity: 0.78;
+}
+
+.neon-laser-bar {
+  position: relative;
+  overflow: hidden;
+}
+
+.neon-laser-bar::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 48%;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--ui-accent-color) 35%,
+    var(--ui-secondary-color) 65%,
+    #ffe135 85%,
+    transparent
+  );
+  opacity: calc(min(1, 0.35 + 0.65 * var(--ui-neon-strong)));
+  pointer-events: none;
+  will-change: transform;
+  animation: neonLaserSweep calc(var(--ui-pulse-duration) * 0.9) linear infinite;
+}
+
+:root[data-neon-pulse="off"] .neon-laser-bar::after {
+  animation: none;
+  transform: translate3d(55%, 0, 0);
+  opacity: 0.45;
+}
+
+/* Pure GPU-composited RGB Hue Rotation (zero JS, zero DOM style recalc, zero shadow/blur) */
+@keyframes rgbHueCycle {
+  0% {
+    filter: hue-rotate(0deg);
+  }
+  100% {
+    filter: hue-rotate(360deg);
+  }
+}
+
+/* Original RGB: 100% GPU compositor hue rotation on neon elements (avoid double-rotating nested ::after) */
+:root[data-rgb-mode="hue"] .neon-cyan,
+:root[data-rgb-mode="hue"] .neon-pink,
+:root[data-rgb-mode="hue"] .rgb-slider-track {
+  will-change: filter;
+  animation: rgbHueCycle var(--ui-rgb-duration) linear infinite;
+}
+
+:root[data-rgb-mode="hue"] .neon-frame-anim:not(.neon-cyan):not(.neon-pink)::after {
+  will-change: opacity, filter;
+  animation:
+    neonBorderPulse var(--ui-pulse-duration) cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite,
+    rgbHueCycle var(--ui-rgb-duration) linear infinite;
+}
+
+:root[data-rgb-mode="hue"][data-neon-pulse="off"] .neon-frame-anim:not(.neon-cyan):not(.neon-pink)::after {
+  animation: rgbHueCycle var(--ui-rgb-duration) linear infinite;
+  opacity: 0.78;
+}
+
+:root[data-rgb-mode="hue"] .neon-laser-bar::after {
+  will-change: transform, filter;
+  animation:
+    neonLaserSweep calc(var(--ui-pulse-duration) * 0.9) linear infinite,
+    rgbHueCycle var(--ui-rgb-duration) linear infinite;
+}
+
+:root[data-rgb-mode="hue"][data-neon-pulse="off"] .neon-laser-bar::after {
+  animation: rgbHueCycle var(--ui-rgb-duration) linear infinite;
+  transform: translate3d(55%, 0, 0);
+  opacity: 0.45;
+}
+
+/* Isolate each cached dock tab panel in layout/paint/style to prevent cross-tab invalidation */
+.dock-tab-panel {
+  contain: layout style paint;
+}
+
+/* Custom ultra-slim transparent neon range sliders optimized for mobile thumb drag */
+input[type='range'].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: transparent;
+  border: 1px solid rgba(24, 255, 255, 0.65);
+  outline: none;
+  touch-action: pan-y;
+}
+
+input[type='range'].studio-slider:disabled {
+  pointer-events: none;
+  opacity: 0.55;
+}
+
+input[type='range'].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #18ffff;
+  border: 1.5px solid #ffffff;
+  cursor: pointer;
+}
+
+input[type='range'].studio-slider.rose {
+  border-color: rgba(255, 79, 216, 0.65);
+}
+
+input[type='range'].studio-slider.rose::-webkit-slider-thumb {
+  background: #ff4fd8;
+}
+
+/* Subtle custom scrollbars inside drawers */
+.studio-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.studio-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.studio-scroll::-webkit-scrollbar-thumb {
+  background: rgba(24, 255, 255, 0.65);
+  border-radius: 999px;
+}
+
+/* Smooth horizontal sector bar scrolling without visible scrollbar */
+.studio-hscroll {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.studio-hscroll::-webkit-scrollbar {
+  display: none;
+}
