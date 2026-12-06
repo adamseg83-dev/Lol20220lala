@@ -125,20 +125,31 @@ export function parseVMD(buffer: ArrayBuffer, fileName: string): ParsedVMD {
     for (let i = 0; i < cameraCount && offset + 61 <= view.byteLength; i++) {
       const frame = view.getUint32(offset, true);
       offset += 4;
-      const distance = view.getFloat32(offset, true) * 0.08;
+      const rawDist = view.getFloat32(offset, true) * 0.08;
+      const distance = Number.isFinite(rawDist) ? rawDist : -3.2;
       offset += 4;
 
-      const tx = view.getFloat32(offset, true) * 0.08;
-      const ty = view.getFloat32(offset + 4, true) * 0.08;
-      const tz = -view.getFloat32(offset + 8, true) * 0.08;
+      const rtx = view.getFloat32(offset, true) * 0.08;
+      const rty = view.getFloat32(offset + 4, true) * 0.08;
+      const rtz = -view.getFloat32(offset + 8, true) * 0.08;
+      const tx = Number.isFinite(rtx) ? rtx : 0;
+      const ty = Number.isFinite(rty) ? rty : 0;
+      const tz = Number.isFinite(rtz) ? rtz : 0;
       offset += 12;
 
-      const rx = view.getFloat32(offset, true);
-      const ry = view.getFloat32(offset + 4, true);
-      const rz = view.getFloat32(offset + 8, true);
+      const rrx = view.getFloat32(offset, true);
+      const rry = view.getFloat32(offset + 4, true);
+      const rrz = view.getFloat32(offset + 8, true);
+      const rx = Number.isFinite(rrx) ? rrx : 0;
+      const ry = Number.isFinite(rry) ? rry : 0;
+      const rz = Number.isFinite(rrz) ? rrz : 0;
       offset += 12;
 
-      // 24 bytes interpolation
+      // 24-byte cubic Bezier interpolation curves (4 bytes x 6 channels: X, Y, Z, Rot, Dist, FOV)
+      const interp = new Uint8Array(24);
+      for (let b = 0; b < 24; b++) {
+        interp[b] = view.getUint8(offset + b);
+      }
       offset += 24;
 
       const fov = view.getUint32(offset, true);
@@ -153,8 +164,9 @@ export function parseVMD(buffer: ArrayBuffer, fileName: string): ParsedVMD {
         distance,
         position: [tx, ty, tz],
         rotation: [rx, ry, rz],
-        fov: Math.max(15, Math.min(110, fov || 40)),
+        fov: Math.max(10, Math.min(120, fov || 40)),
         perspective,
+        interp,
       });
     }
   }
@@ -274,6 +286,58 @@ const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
 const _eulerCam = new THREE.Euler(0, 0, 0, 'YXZ');
 const _camOffset = new THREE.Vector3();
+const _qCam = new THREE.Quaternion();
+const _anchorQuat = new THREE.Quaternion();
+const _worldUp = new THREE.Vector3(0, 1, 0);
+
+function solveVmdBezier(
+  x1Byte: number,
+  x2Byte: number,
+  y1Byte: number,
+  y2Byte: number,
+  u: number
+): number {
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  if (x1Byte === y1Byte && x2Byte === y2Byte) return u;
+  const x1 = x1Byte / 127;
+  const x2 = x2Byte / 127;
+  const y1 = y1Byte / 127;
+  const y2 = y2Byte / 127;
+
+  let s = u;
+  for (let i = 0; i < 4; i++) {
+    const inv = 1 - s;
+    const bx = 3 * inv * inv * s * x1 + 3 * inv * s * s * x2 + s * s * s;
+    const err = bx - u;
+    if (Math.abs(err) < 1e-4) break;
+    const dbx = 3 * inv * inv * x1 + 6 * inv * s * (x2 - x1) + 3 * s * s * (1 - x2);
+    if (Math.abs(dbx) > 1e-4) {
+      s = Math.max(0, Math.min(1, s - err / dbx));
+    } else {
+      break;
+    }
+  }
+
+  // Fallback bisection if Newton stalled on a steep curve (e.g. step-cut Bezier)
+  let inv = 1 - s;
+  let bx = 3 * inv * inv * s * x1 + 3 * inv * s * s * x2 + s * s * s;
+  if (Math.abs(bx - u) > 2e-3) {
+    let lo = 0;
+    let hi = 1;
+    for (let i = 0; i < 7; i++) {
+      s = (lo + hi) * 0.5;
+      inv = 1 - s;
+      bx = 3 * inv * inv * s * x1 + 3 * inv * s * s * x2 + s * s * s;
+      if (bx < u) lo = s;
+      else hi = s;
+    }
+  }
+
+  inv = 1 - s;
+  const by = 3 * inv * inv * s * y1 + 3 * inv * s * s * y2 + s * s * s;
+  return Math.max(0, Math.min(1, by));
+}
 
 // Map Japanese MMD bone aliases -> normalized lookup keys (including full/half-width IK & kanji)
 const BONE_ALIAS_GROUPS: string[][] = [
@@ -673,16 +737,30 @@ export function evaluateVMDAtTime(
   });
 }
 
+export interface VMDCameraEvalOptions {
+  timeOffsetSec?: number;
+  heightOffsetY?: number;
+  distanceScale?: number;
+  anchorX?: number;
+  anchorY?: number;
+  anchorZ?: number;
+  anchorRotYDeg?: number;
+}
+
 export function evaluateVMDCameraAtTime(
   vmd: ParsedVMD,
   timeSeconds: number,
   camera: THREE.PerspectiveCamera,
-  targetOut: THREE.Vector3
+  targetOut: THREE.Vector3,
+  options?: VMDCameraEvalOptions
 ) {
   const frames = vmd.cameraFrames;
   if (frames.length === 0) return;
 
-  const frame = (timeSeconds % vmd.duration) * 30;
+  const dur = Math.max(0.1, vmd.duration);
+  const rawT = timeSeconds + (options?.timeOffsetSec ?? 0);
+  const wrappedT = ((rawT % dur) + dur) % dur;
+  const frame = wrappedT * 30;
   let lo = 0;
   let hi = frames.length - 1;
 
@@ -709,26 +787,66 @@ export function evaluateVMDCameraAtTime(
     }
     const k0 = frames[lo];
     const k1 = frames[hi];
-    const t = THREE.MathUtils.clamp((frame - k0.frame) / Math.max(1e-5, k1.frame - k0.frame), 0, 1);
-    targetOut.set(
-      THREE.MathUtils.lerp(k0.position[0], k1.position[0], t),
-      THREE.MathUtils.lerp(k0.position[1], k1.position[1], t),
-      THREE.MathUtils.lerp(k0.position[2], k1.position[2], t)
-    );
-    dist = THREE.MathUtils.lerp(k0.distance, k1.distance, t);
-    fov = THREE.MathUtils.lerp(k0.fov, k1.fov, t);
-    rx = THREE.MathUtils.lerp(k0.rotation[0], k1.rotation[0], t);
-    ry = THREE.MathUtils.lerp(k0.rotation[1], k1.rotation[1], t);
-    rz = THREE.MathUtils.lerp(k0.rotation[2], k1.rotation[2], t);
+    const frameSpan = k1.frame - k0.frame;
+
+    // In MMD VMD, consecutive keyframes (<= 1 frame apart) represent instant camera cuts
+    if (frameSpan <= 1) {
+      dist = k0.distance;
+      fov = k0.fov;
+      rx = k0.rotation[0];
+      ry = k0.rotation[1];
+      rz = k0.rotation[2];
+      targetOut.set(k0.position[0], k0.position[1], k0.position[2]);
+    } else {
+      const u = THREE.MathUtils.clamp((frame - k0.frame) / frameSpan, 0, 1);
+      const interp = k1.interp;
+      const tX = interp ? solveVmdBezier(interp[0], interp[1], interp[2], interp[3], u) : u;
+      const tY = interp ? solveVmdBezier(interp[4], interp[5], interp[6], interp[7], u) : u;
+      const tZ = interp ? solveVmdBezier(interp[8], interp[9], interp[10], interp[11], u) : u;
+      const tR = interp ? solveVmdBezier(interp[12], interp[13], interp[14], interp[15], u) : u;
+      const tD = interp ? solveVmdBezier(interp[16], interp[17], interp[18], interp[19], u) : u;
+      const tF = interp ? solveVmdBezier(interp[20], interp[21], interp[22], interp[23], u) : u;
+
+      targetOut.set(
+        THREE.MathUtils.lerp(k0.position[0], k1.position[0], tX),
+        THREE.MathUtils.lerp(k0.position[1], k1.position[1], tY),
+        THREE.MathUtils.lerp(k0.position[2], k1.position[2], tZ)
+      );
+      dist = THREE.MathUtils.lerp(k0.distance, k1.distance, tD);
+      fov = THREE.MathUtils.lerp(k0.fov, k1.fov, tF);
+      rx = THREE.MathUtils.lerp(k0.rotation[0], k1.rotation[0], tR);
+      ry = THREE.MathUtils.lerp(k0.rotation[1], k1.rotation[1], tR);
+      rz = THREE.MathUtils.lerp(k0.rotation[2], k1.rotation[2], tR);
+    }
   }
 
-  // Convert MMD camera distance & Euler to Three.js camera position
-  _eulerCam.set(-rx, ry, rz, 'YXZ');
-  _camOffset.set(0, 0, Math.abs(dist) || 3.2).applyEuler(_eulerCam);
+  const distScale = options?.distanceScale ?? 1.0;
+  const heightOff = options?.heightOffsetY ?? 0;
+  targetOut.y += heightOff;
+
+  // Convert MMD VMD camera orientation + signed distance into Three.js RH camera space (including Z-roll)
+  _eulerCam.set(rx, -ry, -rz, 'YXZ');
+  _qCam.setFromEuler(_eulerCam);
+  _camOffset.set(0, 0, -dist * distScale).applyQuaternion(_qCam);
+
+  if (options && (options.anchorRotYDeg || options.anchorX || options.anchorY || options.anchorZ)) {
+    const rotYRad = ((options.anchorRotYDeg ?? 0) * Math.PI) / 180;
+    if (Math.abs(rotYRad) > 1e-5) {
+      _anchorQuat.setFromAxisAngle(_worldUp, rotYRad);
+      targetOut.applyQuaternion(_anchorQuat);
+      _camOffset.applyQuaternion(_anchorQuat);
+      _qCam.premultiply(_anchorQuat);
+    }
+    targetOut.x += options.anchorX ?? 0;
+    targetOut.y += options.anchorY ?? 0;
+    targetOut.z += options.anchorZ ?? 0;
+  }
+
   camera.position.copy(targetOut).add(_camOffset);
-  camera.lookAt(targetOut);
-  if (Math.abs(camera.fov - fov) > 0.25) {
-    camera.fov = fov;
+  camera.quaternion.copy(_qCam);
+  camera.up.copy(_worldUp).applyQuaternion(_qCam);
+  if (Math.abs(camera.fov - fov) > 0.15) {
+    camera.fov = THREE.MathUtils.clamp(fov, 10, 120);
     camera.updateProjectionMatrix();
   }
 }
@@ -799,9 +917,9 @@ export function createBuiltinDanceVMD(
 
     cameraFrames.push({
       frame: f,
-      distance: 2.6 + Math.sin(beat * 0.25) * 0.26,
+      distance: -(2.6 + Math.sin(beat * 0.25) * 0.26),
       position: [hipSwayX * 0.35, 0.94 + hipDropY * 0.35, 0],
-      rotation: [0.06 + Math.sin(beat * 0.25) * 0.05, Math.sin(beat * 0.25) * 0.44, 0],
+      rotation: [-(0.06 + Math.sin(beat * 0.25) * 0.05), -Math.sin(beat * 0.25) * 0.44, 0],
       fov: 38,
       perspective: true,
     });

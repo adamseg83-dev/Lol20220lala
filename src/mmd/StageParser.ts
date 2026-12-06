@@ -182,6 +182,7 @@ function createStageMaterial(opts: {
     side,
     roughness: isSkydome ? 1.0 : roughness,
     metalness: isSkydome ? 0.0 : metalness,
+    depthWrite: !transparent,
   });
 
   return {
@@ -935,7 +936,7 @@ function parseStageDirectX(
 
     const m = new THREE.Mesh(geo, activeMats);
     m.layers.set(1);
-    m.castShadow = true;
+    m.castShadow = false;
     m.receiveShadow = true;
     m.frustumCulled = false;
 

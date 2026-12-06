@@ -276,7 +276,7 @@ async function decodeTexturesBatched(
 
 export async function processImportedFiles(
   fileList: FileList | File[],
-  importTarget: 'model' | 'stage' = 'model'
+  importTarget: 'model' | 'stage' | 'camera' = 'model'
 ): Promise<ImportedBundleResult> {
   const files = Array.from(fileList);
   const rawImages: { path: string; buffer: ArrayBuffer; mimeType: string }[] = [];
@@ -294,6 +294,12 @@ export async function processImportedFiles(
       for (const entry of entries) {
         const eExt = extOf(entry.name);
         const entryBase = entry.name.split('/').pop() || entry.name;
+        if (importTarget === 'camera') {
+          if (eExt === 'vmd') {
+            rawVmds.push({ name: entryBase, buffer: await entry.async('arraybuffer') });
+          }
+          continue;
+        }
         if (eExt === 'pmx' || eExt === 'pmd') {
           const buf = await entry.async('arraybuffer');
           if (importTarget === 'stage') rawStages.push({ name: entryBase, buffer: buf });
@@ -317,6 +323,10 @@ export async function processImportedFiles(
             mimeType: guessAudioMime(eExt),
           });
         }
+      }
+    } else if (importTarget === 'camera') {
+      if (ext === 'vmd') {
+        rawVmds.push({ name: file.name, buffer: await file.arrayBuffer() });
       }
     } else if (ext === 'pmx' || ext === 'pmd') {
       const buf = await file.arrayBuffer();
@@ -451,7 +461,11 @@ export async function processImportedFiles(
   if (stageFiles.length > 0) {
     summaryParts.push(`Stage: ${stageFiles.map((s) => s.name).join(', ')} (${textures.size} tex)`);
   }
-  if (vmdFiles.length > 0) summaryParts.push(`Motion: ${vmdFiles.map((v) => v.name).join(', ')}`);
+  if (vmdFiles.length > 0) {
+    summaryParts.push(
+      `${importTarget === 'camera' ? 'Camera' : 'Motion'}: ${vmdFiles.map((v) => v.name).join(', ')}`
+    );
+  }
   if (audioFiles.length > 0) {
     const hasUncached = audioFiles.some((a) => a.skippedCache);
     summaryParts.push(

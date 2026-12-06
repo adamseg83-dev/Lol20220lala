@@ -37,14 +37,17 @@ import {
   TapJiggleZone,
   UiHudSettings,
   UserPhysicsVault,
-  VideoExportQuality,
+  VideoResolutionOption,
+  VideoFpsOption,
   ZZZCustomPreset,
   ZZZPhysicsConfig,
-  ShadersPlusConfig,
-  DEFAULT_SHADERS_PLUS_CONFIG,
   StageSettings,
   DEFAULT_STAGE_SETTINGS,
+  BuiltinStagePreset,
+  VmdCameraSettings,
+  DEFAULT_VMD_CAMERA_SETTINGS,
 } from './types';
+import { BUILTIN_STAGE_CATALOG, resolveBuiltinStagePreset } from './mmd/StagePresets';
 import { DEFAULT_UI_HUD_SETTINGS, stopUiRgbLoop, syncUiThemeEffects } from './mmd/UiTheme';
 import { MMDStageEngine } from './mmd/MMDStageEngine';
 import {
@@ -165,6 +168,10 @@ export default function App() {
     visible: boolean;
   } | null>(null);
   const [activeVMD, setActiveVMD] = useState<ParsedVMD | null>(null);
+  const [activeCameraVMD, setActiveCameraVMD] = useState<ParsedVMD | null>(null);
+  const [vmdCameraSettings, setVmdCameraSettings] = useState<VmdCameraSettings>(
+    () => initialStudioRef.current!.vmdCameraSettings ?? { ...DEFAULT_VMD_CAMERA_SETTINGS }
+  );
   const [importStatus, setImportStatus] = useState('');
   const [cachedAssets, setCachedAssets] = useState<CachedAssetEntry[]>([]);
 
@@ -258,17 +265,16 @@ export default function App() {
   const [morphValues, setMorphValues] = useState<Record<string, number>>({});
 
   // Export & APK
-  const [exportQuality, setExportQuality] = useState<VideoExportQuality>(() => initialStudioRef.current!.exportQuality);
+  const [videoResolution, setVideoResolution] = useState<VideoResolutionOption>(() => initialStudioRef.current!.videoResolution);
+  const [videoFps, setVideoFps] = useState<VideoFpsOption>(() => initialStudioRef.current!.videoFps);
   const [perfMode, setPerfMode] = useState<PerformanceMode>(() => initialStudioRef.current!.perfMode);
+  const [maxDprFpsLock, setMaxDprFpsLock] = useState<number>(() => initialStudioRef.current!.maxDprFpsLock ?? 40);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [transparentSnapshot, setTransparentSnapshot] = useState(() => initialStudioRef.current!.transparentSnapshot);
   const [showFreeViewHud, setShowFreeViewHud] = useState(() => initialStudioRef.current!.showFreeViewHud);
   const [showFloatingPause, setShowFloatingPause] = useState(() => initialStudioRef.current!.showFloatingPause);
   const [uiSettings, setUiSettings] = useState<UiHudSettings>(() => initialStudioRef.current!.uiSettings);
-  const [shadersPlus, setShadersPlusState] = useState<ShadersPlusConfig>(
-    () => initialStudioRef.current!.shadersPlus ?? { ...DEFAULT_SHADERS_PLUS_CONFIG }
-  );
   const [pauseResetTrigger, setPauseResetTrigger] = useState(0);
   const [exportStatus, setExportStatus] = useState('');
 
@@ -293,7 +299,13 @@ export default function App() {
   useEffect(() => {
     timelineVisibleRef.current = !zenMode && !dockCollapsed;
     if (!zenMode && engineRef.current) {
-      syncTimelineDOM(engineRef.current.currentTime, engineRef.current.activeVMD?.duration || 8.0);
+      const dur =
+        Math.max(
+          engineRef.current.activeVMD?.duration || 0,
+          engineRef.current.activeCameraVMD?.duration || 0,
+          audioSyncManager.getActiveTrackDuration() || 0
+        ) || 8.0;
+      syncTimelineDOM(engineRef.current.currentTime, dur);
     }
   }, [zenMode, dockCollapsed, syncTimelineDOM]);
 
@@ -405,7 +417,7 @@ export default function App() {
     engine.setCameraFollowActive(s0.followActiveChar);
     engine.setAutoCenterMode(s0.autoCenterMode);
     engine.setAutoOrbit360(s0.autoOrbit360);
-    engine.setShadersPlus(s0.shadersPlus ?? { ...DEFAULT_SHADERS_PLUS_CONFIG });
+    engine.setMaxDprFpsLock(s0.maxDprFpsLock ?? 45);
     engine.setPerformanceMode(s0.perfMode);
     engine.setEyeTracking(s0.eyeTracking);
     engine.setAutoBlink(s0.autoBlink);
@@ -413,12 +425,11 @@ export default function App() {
     engine.setAudioOffset(s0.audioOffset);
     engine.playbackSpeed = s0.playbackSpeed ?? 1.0;
     engine.setLoopPlayback(s0.loopPlayback ?? true);
+    engine.setVmdCameraSettings(s0.vmdCameraSettings ?? { ...DEFAULT_VMD_CAMERA_SETTINGS });
     const s0Stage = s0.stageSettings ?? { ...DEFAULT_STAGE_SETTINGS };
-    if (s0Stage.activeStageId === 'builtin_cyber_arena') {
-      engine.loadBuiltinStage('cyber_arena');
-      engine.updateStageSettings(s0Stage);
-    } else if (s0Stage.activeStageId === 'builtin_idol_stage') {
-      engine.loadBuiltinStage('idol_concert');
+    const s0BuiltinPreset = resolveBuiltinStagePreset(s0Stage.activeStageId);
+    if (s0BuiltinPreset) {
+      engine.loadBuiltinStage(s0BuiltinPreset);
       engine.updateStageSettings(s0Stage);
     } else {
       engine.updateStageSettings(s0Stage);
@@ -439,6 +450,7 @@ export default function App() {
     syncFromSlot(engine.model, engine.getCastSummaries(), engine.activeCharacterId || '');
     setRenderStats(engine.getRenderStats());
     setActiveVMD(engine.activeVMD);
+    setActiveCameraVMD(engine.activeCameraVMD);
     refreshCachedLibrary();
     refreshSavedModels();
     if (engine.activeCharacterId) {
@@ -487,6 +499,7 @@ export default function App() {
       setCameraPresets(restoredStudio.cameraPresets);
       setCamKeyframes(restoredStudio.camKeyframes);
       setPerfMode(restoredStudio.perfMode);
+      setMaxDprFpsLock(restoredStudio.maxDprFpsLock ?? 40);
       setAudioVolume(restoredStudio.audioVolume);
       setAudioMuted(restoredStudio.audioMuted);
       setAudioOffset(restoredStudio.audioOffset);
@@ -494,7 +507,8 @@ export default function App() {
       setStudioBeatEnabled(restoredStudio.studioBeatEnabled);
       setEyeTracking(restoredStudio.eyeTracking);
       setAutoBlink(restoredStudio.autoBlink);
-      setExportQuality(restoredStudio.exportQuality);
+      if (restoredStudio.videoResolution) setVideoResolution(restoredStudio.videoResolution);
+      if (restoredStudio.videoFps) setVideoFps(restoredStudio.videoFps);
       setTransparentSnapshot(restoredStudio.transparentSnapshot);
       setShowFreeViewHud(restoredStudio.showFreeViewHud);
       setShowFloatingPause(restoredStudio.showFloatingPause);
@@ -503,8 +517,10 @@ export default function App() {
       if (typeof restoredStudio.playbackSpeed === 'number') setPlaybackSpeed(restoredStudio.playbackSpeed);
       if (typeof restoredStudio.loopPlayback === 'boolean') setLoopPlayback(restoredStudio.loopPlayback);
       setUiSettings(restoredStudio.uiSettings);
-      setShadersPlusState(restoredStudio.shadersPlus);
       setStageSettings(restoredStudio.stageSettings);
+      if (restoredStudio.vmdCameraSettings) {
+        setVmdCameraSettings(restoredStudio.vmdCameraSettings);
+      }
 
       audioSyncManager.setVolume(restoredStudio.audioVolume);
       audioSyncManager.setMuted(restoredStudio.audioMuted);
@@ -528,7 +544,7 @@ export default function App() {
         eng.setAutoCenterMode(restoredStudio.autoCenterMode);
         eng.setAutoOrbit360(restoredStudio.autoOrbit360);
         eng.setCameraPresetConfigs(restoredStudio.cameraPresets);
-        eng.setShadersPlus(restoredStudio.shadersPlus);
+        eng.setMaxDprFpsLock(restoredStudio.maxDprFpsLock ?? 40);
         eng.setPerformanceMode(restoredStudio.perfMode);
         eng.setEyeTracking(restoredStudio.eyeTracking);
         eng.setAutoBlink(restoredStudio.autoBlink);
@@ -536,12 +552,14 @@ export default function App() {
         eng.setAudioOffset(restoredStudio.audioOffset);
         eng.playbackSpeed = restoredStudio.playbackSpeed ?? 1.0;
         eng.setLoopPlayback(restoredStudio.loopPlayback ?? true);
+        if (restoredStudio.vmdCameraSettings) {
+          eng.setVmdCameraSettings(restoredStudio.vmdCameraSettings);
+        }
         const stCfg = restoredStudio.stageSettings;
         if (stCfg.activeStageId !== eng.stageSettings.activeStageId) {
-          if (stCfg.activeStageId === 'builtin_cyber_arena') {
-            eng.loadBuiltinStage('cyber_arena');
-          } else if (stCfg.activeStageId === 'builtin_idol_stage') {
-            eng.loadBuiltinStage('idol_concert');
+          const restoredPreset = resolveBuiltinStagePreset(stCfg.activeStageId);
+          if (restoredPreset) {
+            eng.loadBuiltinStage(restoredPreset);
           } else if (!stCfg.activeStageId) {
             eng.clearStage();
           }
@@ -581,6 +599,7 @@ export default function App() {
       cameraPresets,
       camKeyframes,
       perfMode,
+      maxDprFpsLock,
       audioVolume,
       audioMuted,
       audioOffset,
@@ -588,7 +607,8 @@ export default function App() {
       studioBeatEnabled,
       eyeTracking,
       autoBlink,
-      exportQuality,
+      videoResolution,
+     videoFps,
       transparentSnapshot,
       showFreeViewHud,
       showFloatingPause,
@@ -597,8 +617,8 @@ export default function App() {
       playbackSpeed,
       loopPlayback,
       uiSettings,
-      shadersPlus,
       stageSettings,
+      vmdCameraSettings,
     };
     persistStudioAppSettings(snapshot, false);
   }, [
@@ -615,18 +635,19 @@ export default function App() {
     cameraMode,
     cameraPresets,
     dockCollapsed,
-    exportQuality,
+    videoResolution,
+    videoFps,
     eyeTracking,
     fogEnabled,
     followActiveChar,
     lipSync,
     loopPlayback,
+    maxDprFpsLock,
     perfMode,
     physicsFrozen,
     playbackSpeed,
     shaderId,
     shaderSettings,
-    shadersPlus,
     shadowsEnabled,
     showAxes,
     showFloatingPause,
@@ -636,6 +657,7 @@ export default function App() {
     studioBeatEnabled,
     transparentSnapshot,
     uiSettings,
+    vmdCameraSettings,
   ]);
 
   useEffect(() => {
@@ -670,10 +692,20 @@ export default function App() {
   );
 
   const handleUploadFiles = useCallback(
-    async (files: FileList | File[], forceMode?: 'replace' | 'add', importTarget: 'model' | 'stage' = 'model') => {
+    async (
+      files: FileList | File[],
+      forceMode?: 'replace' | 'add',
+      importTarget: 'model' | 'stage' | 'camera' = 'model'
+    ) => {
       const engine = engineRef.current;
       if (!engine) return;
-      setImportStatus(importTarget === 'stage' ? 'Parsing MMD stage...' : 'Parsing MMD assets...');
+      setImportStatus(
+        importTarget === 'stage'
+          ? 'Parsing MMD stage...'
+          : importTarget === 'camera'
+          ? 'Parsing VMD camera motion...'
+          : 'Parsing MMD assets...'
+      );
 
       try {
         const res = await processImportedFiles(files, importTarget);
@@ -695,56 +727,66 @@ export default function App() {
           setStageSettings({ ...engine.stageSettings });
         }
 
-        if (res.vmdFiles.length > 0 && importTarget !== 'stage') {
-          const primaryVMD = parseVMD(res.vmdFiles[0].buffer, res.vmdFiles[0].name);
-          primaryVMD.cacheId = res.vmdFiles[0].cacheId;
-          for (let i = 1; i < res.vmdFiles.length; i++) {
-            const extra = parseVMD(res.vmdFiles[i].buffer, res.vmdFiles[i].name);
-            if (extra.hasCamera && !primaryVMD.hasCamera) {
-              primaryVMD.cameraFrames = extra.cameraFrames;
-              primaryVMD.hasCamera = true;
-              primaryVMD.duration = Math.max(primaryVMD.duration, extra.duration);
-            } else if (extra.boneFrames.size > 0 && primaryVMD.boneFrames.size === 0) {
-              primaryVMD.boneFrames = extra.boneFrames;
-              primaryVMD.morphFrames = extra.morphFrames;
-              primaryVMD.hasFootIKMotion = extra.hasFootIKMotion;
-              primaryVMD.duration = Math.max(primaryVMD.duration, extra.duration);
+        if (res.vmdFiles.length > 0 && importTarget === 'camera') {
+          let camVmd: ParsedVMD | null = null;
+          for (let i = 0; i < res.vmdFiles.length; i++) {
+            const parsed = parseVMD(res.vmdFiles[i].buffer, res.vmdFiles[i].name);
+            parsed.cacheId = res.vmdFiles[i].cacheId;
+            if (parsed.hasCamera) {
+              camVmd = parsed;
+              break;
             }
           }
+          if (!camVmd) {
+            setImportStatus('Selected VMD has no camera keyframes.');
+            await refreshCachedLibrary();
+            return;
+          }
+          engine.setCameraVMD(camVmd);
+          setActiveCameraVMD(camVmd);
+          setCameraMode('vmd');
+          engine.isPlaying = true;
+          setIsPlaying(true);
+          const dur =
+            Math.max(
+              engine.activeVMD?.duration || 0,
+              camVmd.duration,
+              audioSyncManager.getActiveTrackDuration() || 0
+            ) || 8.0;
+          syncTimelineDOM(engine.currentTime, dur);
+        } else if (res.vmdFiles.length > 0 && importTarget !== 'stage') {
+          let danceVmd: ParsedVMD | null = null;
+          let camVmd: ParsedVMD | null = null;
+          for (let i = 0; i < res.vmdFiles.length; i++) {
+            const parsed = parseVMD(res.vmdFiles[i].buffer, res.vmdFiles[i].name);
+            parsed.cacheId = res.vmdFiles[i].cacheId;
+            if (parsed.boneFrames.size > 0 && !danceVmd) danceVmd = parsed;
+            if (parsed.hasCamera && !camVmd) camVmd = parsed;
+          }
 
-          // Never erase an active character dance with a camera-only or stage-prop VMD (no character bones)
-          const hasStageLoadedWithUpload = res.stageFiles.length > 0 && primaryVMD.boneFrames.size === 0;
-          if (!hasStageLoadedWithUpload) {
-            const curVmd = engine.activeVMD;
-            if (
-              primaryVMD.boneFrames.size === 0 &&
-              primaryVMD.hasCamera &&
-              curVmd &&
-              curVmd.boneFrames.size > 0
-            ) {
-              const mergedVmd: ParsedVMD = {
-                ...curVmd,
-                cameraFrames: primaryVMD.cameraFrames,
-                hasCamera: true,
-                duration: Math.max(curVmd.duration, primaryVMD.duration),
-              };
-              engine.setVMDMotion(mergedVmd);
-              engine.isPlaying = true;
-              setIsPlaying(true);
-              setActiveVMD(mergedVmd);
-              syncTimelineDOM(0, mergedVmd.duration);
-              engine.setCameraMode('vmd');
+          const hasStageOnlyVmd = res.stageFiles.length > 0 && !danceVmd;
+          if (!hasStageOnlyVmd) {
+            if (danceVmd) {
+              engine.setVMDMotion(danceVmd);
+              setActiveVMD(danceVmd);
+            }
+            if (camVmd) {
+              engine.setCameraVMD(camVmd);
+              setActiveCameraVMD(camVmd);
               setCameraMode('vmd');
-            } else if (primaryVMD.boneFrames.size > 0 || primaryVMD.hasCamera) {
-              engine.setVMDMotion(primaryVMD);
+            } else {
+              setActiveCameraVMD(engine.activeCameraVMD);
+            }
+            if (danceVmd || camVmd) {
               engine.isPlaying = true;
               setIsPlaying(true);
-              setActiveVMD(primaryVMD);
-              syncTimelineDOM(0, primaryVMD.duration);
-              if (primaryVMD.hasCamera) {
-                engine.setCameraMode('vmd');
-                setCameraMode('vmd');
-              }
+              const dur =
+                Math.max(
+                  engine.activeVMD?.duration || 0,
+                  engine.activeCameraVMD?.duration || 0,
+                  audioSyncManager.getActiveTrackDuration() || 0
+                ) || 8.0;
+              syncTimelineDOM(danceVmd ? 0 : engine.currentTime, dur);
             }
           }
         }
@@ -763,7 +805,13 @@ export default function App() {
             engine.currentTime = 0;
             engine.isPlaying = true;
             setIsPlaying(true);
-            syncTimelineDOM(0, engine.activeVMD?.duration || track.duration || 8.0);
+            const dur =
+              Math.max(
+                engine.activeVMD?.duration || 0,
+                engine.activeCameraVMD?.duration || 0,
+                track.duration || 0
+              ) || 8.0;
+            syncTimelineDOM(0, dur);
           }
         }
 
@@ -773,7 +821,7 @@ export default function App() {
         setImportStatus(err instanceof Error ? err.message : 'Failed to parse MMD file.');
       }
     },
-    [audioMuted, importMode, refreshCachedLibrary, tryAutoApplySavedForSlot]
+    [audioMuted, importMode, refreshCachedLibrary, syncTimelineDOM, tryAutoApplySavedForSlot]
   );
 
   const activeCharIdRef = useRef(activeCharacterId);
@@ -798,8 +846,10 @@ export default function App() {
   vaultUpdatedAtRef.current = vaultUpdatedAt;
   const importModeRef = useRef(importMode);
   importModeRef.current = importMode;
-  const exportQualityRef = useRef(exportQuality);
-  exportQualityRef.current = exportQuality;
+  const videoResolutionRef = useRef(videoResolution);
+  videoResolutionRef.current = videoResolution;
+  const videoFpsRef = useRef(videoFps);
+  videoFpsRef.current = videoFps;
   const transparentSnapshotRef = useRef(transparentSnapshot);
   transparentSnapshotRef.current = transparentSnapshot;
   const isRecordingRef = useRef(isRecording);
@@ -848,12 +898,39 @@ export default function App() {
         if (!payload.buffer) return;
         const vmd = parseVMD(payload.buffer, payload.name);
         vmd.cacheId = entry.id;
-        engine.setVMDMotion(vmd);
-        engine.isPlaying = true;
-        setIsPlaying(true);
-        setActiveVMD(vmd);
-        syncTimelineDOM(0, vmd.duration);
-        setImportStatus(`Loaded cached motion: ${payload.name}`);
+        if (vmd.boneFrames.size === 0 && vmd.hasCamera) {
+          engine.setCameraVMD(vmd);
+          setActiveCameraVMD(vmd);
+          setCameraMode('vmd');
+          engine.isPlaying = true;
+          setIsPlaying(true);
+          const dur =
+            Math.max(
+              engine.activeVMD?.duration || 0,
+              vmd.duration,
+              audioSyncManager.getActiveTrackDuration() || 0
+            ) || 8.0;
+          syncTimelineDOM(engine.currentTime, dur);
+          setImportStatus(`Loaded cached camera: ${payload.name}`);
+        } else {
+          engine.setVMDMotion(vmd);
+          setActiveVMD(vmd);
+          setActiveCameraVMD(engine.activeCameraVMD);
+          if (vmd.hasCamera) {
+            engine.setCameraMode('vmd');
+            setCameraMode('vmd');
+          }
+          engine.isPlaying = true;
+          setIsPlaying(true);
+          const dur =
+            Math.max(
+              vmd.duration,
+              engine.activeCameraVMD?.duration || 0,
+              audioSyncManager.getActiveTrackDuration() || 0
+            ) || 8.0;
+          syncTimelineDOM(0, dur);
+          setImportStatus(`Loaded cached motion: ${payload.name}`);
+        }
       } else if (payload.kind === 'audio') {
         const audioSource = payload.blob ?? payload.buffer;
         if (!audioSource) return;
@@ -866,7 +943,13 @@ export default function App() {
         engine.currentTime = 0;
         engine.isPlaying = true;
         setIsPlaying(true);
-        syncTimelineDOM(0, engine.activeVMD?.duration || track.duration || 8.0);
+        const dur =
+          Math.max(
+            engine.activeVMD?.duration || 0,
+            engine.activeCameraVMD?.duration || 0,
+            track.duration || 0
+          ) || 8.0;
+        syncTimelineDOM(0, dur);
         setImportStatus(`Synced cached audio: ${payload.name}`);
       }
     },
@@ -925,9 +1008,19 @@ export default function App() {
     engine.applySavedModelState(saved, activeCharIdRef.current);
     if (saved.shaderId && saved.shaderId in DEFAULT_PER_SHADER_PARAMS) {
       const safeId = saved.shaderId;
+      const base = DEFAULT_PER_SHADER_PARAMS[safeId];
+      const incoming = saved.shaderParams;
       const mergedParams: ShaderParams = {
-        ...DEFAULT_PER_SHADER_PARAMS[safeId],
-        ...(saved.shaderParams || {}),
+        ...base,
+        ...(incoming || {}),
+        animeOutlineEnabled:
+          typeof incoming?.animeOutlineEnabled === 'boolean'
+            ? incoming.animeOutlineEnabled
+            : base.animeOutlineEnabled,
+        animeOutlineWidth:
+          typeof incoming?.animeOutlineWidth === 'number' && Number.isFinite(incoming.animeOutlineWidth)
+            ? Math.max(0.4, Math.min(2.4, incoming.animeOutlineWidth))
+            : base.animeOutlineWidth,
       };
       setShaderId(safeId);
       setShaderSettings((prev) => ({ ...prev, [safeId]: mergedParams }));
@@ -977,10 +1070,13 @@ export default function App() {
       const engine = engineRef.current;
       if (!engine) return;
       engine.currentTime = t;
-      syncTimelineDOM(
-        t,
-        engine.activeVMD?.duration || audioSyncManager.getActiveTrackDuration() || 8.0
-      );
+      const dur =
+        Math.max(
+          engine.activeVMD?.duration || 0,
+          engine.activeCameraVMD?.duration || 0,
+          audioSyncManager.getActiveTrackDuration() || 0
+        ) || 8.0;
+      syncTimelineDOM(t, dur);
     },
     [syncTimelineDOM]
   );
@@ -1365,6 +1461,7 @@ export default function App() {
         cameraPresets: cameraPresetsRef.current,
         camKeyframes,
         perfMode,
+        maxDprFpsLock,
         audioVolume,
         audioMuted,
         audioOffset,
@@ -1372,7 +1469,8 @@ export default function App() {
         studioBeatEnabled,
         eyeTracking,
         autoBlink,
-        exportQuality: exportQualityRef.current,
+        videoResolution: videoResolutionRef.current,
+        videoFps: videoFpsRef.current,
         transparentSnapshot: transparentSnapshotRef.current,
         showFreeViewHud,
         showFloatingPause,
@@ -1381,8 +1479,8 @@ export default function App() {
         playbackSpeed,
         loopPlayback,
         uiSettings,
-        shadersPlus,
         stageSettings,
+        vmdCameraSettings,
       },
     };
   }, [
@@ -1402,6 +1500,7 @@ export default function App() {
     followActiveChar,
     lipSync,
     loopPlayback,
+    maxDprFpsLock,
     perfMode,
     physicsFrozen,
     playbackSpeed,
@@ -1412,29 +1511,11 @@ export default function App() {
     showGrid,
     studioBeatEnabled,
     uiSettings,
-    shadersPlus,
     stageSettings,
+    vmdCameraSettings,
   ]);
 
-  const handleShadersPlusChange = useCallback(
-    (next: ShadersPlusConfig) => {
-      setShadersPlusState(next);
-      engineRef.current?.setShadersPlus(next);
-      const cur = buildCurrentFullBackup();
-      cur.studioSettings.shadersPlus = next;
-      persistStudioAppSettings(cur.studioSettings, false);
-    },
-    [buildCurrentFullBackup, shadersPlus]
-  );
 
-  const handleResetShadersPlus = useCallback(() => {
-    const def = { ...DEFAULT_SHADERS_PLUS_CONFIG };
-    setShadersPlusState(def);
-    engineRef.current?.setShadersPlus(def);
-    const cur = buildCurrentFullBackup();
-    cur.studioSettings.shadersPlus = def;
-    persistStudioAppSettings(cur.studioSettings, true);
-  }, [buildCurrentFullBackup]);
 
   const handleSaveAllSettingsNow = useCallback(() => {
     const full = buildCurrentFullBackup();
@@ -1502,6 +1583,7 @@ export default function App() {
         setCameraPresets(s.cameraPresets);
         setCamKeyframes(s.camKeyframes);
         setPerfMode(s.perfMode);
+        setMaxDprFpsLock(s.maxDprFpsLock ?? 40);
         setAudioVolume(s.audioVolume);
         setAudioMuted(s.audioMuted);
         setAudioOffset(s.audioOffset);
@@ -1509,7 +1591,8 @@ export default function App() {
         setStudioBeatEnabled(s.studioBeatEnabled);
         setEyeTracking(s.eyeTracking);
         setAutoBlink(s.autoBlink);
-        setExportQuality(s.exportQuality);
+        if (s.videoResolution) setVideoResolution(s.videoResolution);
+        if (s.videoFps) setVideoFps(s.videoFps);
         setTransparentSnapshot(s.transparentSnapshot);
         setShowFreeViewHud(s.showFreeViewHud);
         setShowFloatingPause(s.showFloatingPause);
@@ -1518,8 +1601,10 @@ export default function App() {
         if (typeof s.playbackSpeed === 'number') setPlaybackSpeed(s.playbackSpeed);
         if (typeof s.loopPlayback === 'boolean') setLoopPlayback(s.loopPlayback);
         setUiSettings(s.uiSettings);
-        setShadersPlusState(s.shadersPlus);
         setStageSettings(s.stageSettings);
+        if (s.vmdCameraSettings) {
+          setVmdCameraSettings(s.vmdCameraSettings);
+        }
 
         audioSyncManager.setVolume(s.audioVolume);
         audioSyncManager.setMuted(s.audioMuted);
@@ -1540,7 +1625,7 @@ export default function App() {
           eng.setAutoCenterMode(s.autoCenterMode);
           eng.setAutoOrbit360(s.autoOrbit360);
           eng.setCameraPresetConfigs(s.cameraPresets);
-          eng.setShadersPlus(s.shadersPlus);
+          eng.setMaxDprFpsLock(s.maxDprFpsLock ?? 40);
           eng.setPerformanceMode(s.perfMode);
           eng.setEyeTracking(s.eyeTracking);
           eng.setAutoBlink(s.autoBlink);
@@ -1548,10 +1633,12 @@ export default function App() {
           eng.setAudioOffset(s.audioOffset);
           eng.playbackSpeed = s.playbackSpeed ?? 1.0;
           eng.setLoopPlayback(s.loopPlayback ?? true);
-          if (s.stageSettings.activeStageId === 'builtin_cyber_arena') {
-            eng.loadBuiltinStage('cyber_arena');
-          } else if (s.stageSettings.activeStageId === 'builtin_idol_stage') {
-            eng.loadBuiltinStage('idol_concert');
+          if (s.vmdCameraSettings) {
+            eng.setVmdCameraSettings(s.vmdCameraSettings);
+          }
+          const importedPreset = resolveBuiltinStagePreset(s.stageSettings.activeStageId);
+          if (importedPreset) {
+            eng.loadBuiltinStage(importedPreset);
           } else if (!s.stageSettings.activeStageId) {
             eng.clearStage();
           }
@@ -1694,6 +1781,8 @@ export default function App() {
     engine.setVMDMotion(null);
     engine.isPlaying = false;
     setActiveVMD(null);
+    setActiveCameraVMD(engine.activeCameraVMD);
+    setCameraMode(engine.cameraMode);
     setIsPlaying(false);
     engine.applyPosePreset(preset);
     setBoneOffsets({});
@@ -1742,22 +1831,24 @@ export default function App() {
       return;
     }
 
-    const q = exportQualityRef.current;
-    const qLabel = q === 'mobile_720p_60' ? '720p 60FPS' : q === 'lite_30' ? '30FPS Safe' : '1080p 60FPS';
-    setExportStatus(`Recording ${qLabel} video + synced audio...`);
+    const res = videoResolutionRef.current;
+    const fps = videoFpsRef.current;
+    const label = `${res.toUpperCase()} ${fps}FPS`;
+    setExportStatus(`Recording ${label} video + synced audio...`);
     setIsRecording(true);
     stopRecordingRef.current = engine.start60FPSRecording(
-      q,
+      res,
+      fps,
       (blob, ext) => {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `mmd-studio-${q}-${Date.now()}.${ext}`;
+        a.download = `mmd-studio-${res}-${fps}fps-${Date.now()}.${ext}`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(url), 4000);
-        setExportStatus(`Saved ${qLabel} ${ext.toUpperCase()} (${(blob.size / (1024 * 1024)).toFixed(2)} MB)`);
+        setExportStatus(`Saved ${label} ${ext.toUpperCase()} (${(blob.size / (1024 * 1024)).toFixed(2)} MB)`);
       },
       (msg) => {
         setIsRecording(false);
@@ -1925,31 +2016,64 @@ export default function App() {
   const handleSelectBuiltinVMD = useCallback(
     (preset: BuiltinMotionPreset) => {
       const vmd = createBuiltinDanceVMD(preset);
-      engineRef.current?.setVMDMotion(vmd);
-      if (engineRef.current) engineRef.current.isPlaying = true;
+      const engine = engineRef.current;
+      if (!engine) return;
+      engine.setVMDMotion(vmd);
+      engine.isPlaying = true;
       setActiveVMD(vmd);
-      syncTimelineDOM(0, vmd.duration);
+      setActiveCameraVMD(engine.activeCameraVMD);
+      const dur =
+        Math.max(
+          vmd.duration,
+          engine.activeCameraVMD?.duration || 0,
+          audioSyncManager.getActiveTrackDuration() || 0
+        ) || 8.0;
+      syncTimelineDOM(0, dur);
       setIsPlaying(true);
     },
     [syncTimelineDOM]
   );
 
   const handleClearVMD = useCallback(() => {
-    engineRef.current?.setVMDMotion(null);
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setVMDMotion(null);
     setActiveVMD(null);
+    setActiveCameraVMD(engine.activeCameraVMD);
+    setCameraMode(engine.cameraMode);
+  }, []);
+
+  const handleClearCameraVMD = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setCameraVMD(null);
+    setActiveCameraVMD(null);
+    setCameraMode(engine.cameraMode);
+    setImportStatus('Cleared VMD camera track.');
+  }, []);
+
+  const handleVmdCameraSettingsChange = useCallback((next: VmdCameraSettings) => {
+    setVmdCameraSettings(next);
+    engineRef.current?.setVmdCameraSettings(next);
   }, []);
 
   const handleUploadDefault = useCallback(
-    (files: FileList | File[], target?: 'model' | 'stage') => handleUploadFiles(files, undefined, target),
+    (files: FileList | File[], target?: 'model' | 'stage' | 'camera') => handleUploadFiles(files, undefined, target),
     [handleUploadFiles]
   );
 
-  const handleSelectBuiltinStage = useCallback((preset: 'cyber_arena' | 'idol_concert') => {
+  const handleUploadCameraVMD = useCallback(
+    (files: FileList | File[]) => handleUploadFiles(files, undefined, 'camera'),
+    [handleUploadFiles]
+  );
+
+  const handleSelectBuiltinStage = useCallback((preset: BuiltinStagePreset) => {
     const engine = engineRef.current;
     if (!engine) return;
     engine.loadBuiltinStage(preset);
     setStageSettings({ ...engine.stageSettings });
-    setImportStatus(`Loaded built-in stage: ${preset === 'cyber_arena' ? 'Cyber Arena' : 'Idol Concert'}`);
+    const meta = BUILTIN_STAGE_CATALOG.find((item) => item.preset === preset);
+    setImportStatus(`Loaded 3D stage: ${meta?.name ?? preset}`);
   }, []);
 
   const handleClearStage = useCallback(() => {
@@ -2010,6 +2134,17 @@ export default function App() {
   const handleToggleFloatingPause = useCallback(() => setShowFloatingPause((v) => !v), []);
   const handleResetUiSettings = useCallback(() => setUiSettings({ ...DEFAULT_UI_HUD_SETTINGS }), []);
   const handleResetFloatingPausePos = useCallback(() => setPauseResetTrigger((n) => n + 1), []);
+
+  const handleSelectPerfMode = useCallback((mode: PerformanceMode) => {
+    setPerfMode(mode);
+    engineRef.current?.setPerformanceMode(mode);
+  }, []);
+
+  const handleMaxDprFpsLockChange = useCallback((fps: number) => {
+    const clean = fps <= 0 ? 0 : Math.min(60, Math.max(15, Math.round(fps)));
+    setMaxDprFpsLock(clean);
+    engineRef.current?.setMaxDprFpsLock(clean);
+  }, []);
 
   const handleTogglePerfMode = useCallback(() => {
     setPerfMode((prev) => {
@@ -2088,6 +2223,7 @@ export default function App() {
             ) : (
               <>
                 Max<span className="hidden min-[440px]:inline"> DPR</span>
+                {maxDprFpsLock > 0 ? `·${maxDprFpsLock}` : ''}
               </>
             )}
           </button>
@@ -2194,7 +2330,13 @@ export default function App() {
           frameTextRef={frameTextRef}
           timeRangeRef={timeRangeRef}
           initialTime={engineRef.current?.currentTime ?? 0}
-          initialDuration={activeVMD?.duration ?? 8}
+          initialDuration={
+            Math.max(
+              activeVMD?.duration ?? 0,
+              activeCameraVMD?.duration ?? 0,
+              audioTrack?.duration ?? 0
+            ) || 8
+          }
           onSeek={handleSeek}
           playbackSpeed={playbackSpeed}
           onSpeedChange={handleSpeedChange}
@@ -2226,7 +2368,12 @@ export default function App() {
           onClearCamKeyframes={handleClearCamKeyframes}
           onPreviewCamKeyframe={handlePreviewCamKeyframe}
           onFocusFace={handleFocusFace}
-          hasVMDCamera={Boolean(activeVMD?.hasCamera)}
+          hasVMDCamera={Boolean(activeCameraVMD?.hasCamera || activeVMD?.hasCamera)}
+          activeCameraVMD={activeCameraVMD}
+          vmdCameraSettings={vmdCameraSettings}
+          onVmdCameraSettingsChange={handleVmdCameraSettingsChange}
+          onClearCameraVMD={handleClearCameraVMD}
+          onUploadCameraVMD={handleUploadCameraVMD}
           onCameraModeChange={handleCameraModeChange}
           autoOrbit360={autoOrbit360}
           onToggleAutoOrbit360={handleToggleAutoOrbit360}
@@ -2352,8 +2499,10 @@ export default function App() {
           morphValues={morphValues}
           onMorphChange={handleMorphChange}
           onApplyMorphPreset={handleApplyMorphPreset}
-          exportQuality={exportQuality}
-          onExportQualityChange={setExportQuality}
+          videoResolution={videoResolution}
+          videoFps={videoFps}
+          onResolutionChange={setVideoResolution}
+          onFpsChange={setVideoFps}
           isRecording={isRecording}
           recordingSeconds={recordingSeconds}
           onToggleRecording={handleToggleRecording}
@@ -2372,9 +2521,12 @@ export default function App() {
           showFloatingPause={showFloatingPause}
           onToggleFloatingPause={handleToggleFloatingPause}
           onResetFloatingPausePos={handleResetFloatingPausePos}
-          shadersPlus={shadersPlus}
-          onShadersPlusChange={handleShadersPlusChange}
-          onResetShadersPlus={handleResetShadersPlus}
+          perfMode={perfMode}
+          onSelectPerfMode={handleSelectPerfMode}
+          maxDprFpsLock={maxDprFpsLock}
+          onMaxDprFpsLockChange={handleMaxDprFpsLockChange}
+          liveFps={renderStats.fps}
+          pixelRatio={renderStats.pixelRatio}
         />
       )}
 

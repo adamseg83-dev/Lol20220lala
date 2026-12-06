@@ -1,14 +1,6 @@
 import * as THREE from 'three';
 
-export type ShaderId =
-  | 'metallic'
-  | 'toon'
-  | 'simple_anime'
-  | 'dlss5'
-  | 'ue5_pbr'
-  | 'bodycam'
-  | 'wet_clearcoat'
-  | 'rtx_studio';
+export type ShaderId = 'metallic' | 'simple_anime';
 
 export interface ShaderPresetInfo {
   id: ShaderId;
@@ -16,39 +8,24 @@ export interface ShaderPresetInfo {
   badge: string;
   summary: string;
   swatch: string;
-  realistic?: boolean;
 }
 
 export interface ShaderParams {
   saturation: number;
   contrast: number;
   lightAzimuth: number;
-  lightElevation: number;     // 10 to 85 degrees light height
-  keyLightTint: string;       // Hex tint for key studio light
+  lightElevation: number;        // 10 to 85 degrees light height
+  keyLightTint: string;          // Hex tint for key studio light
   rimIntensity: number;
   glossiness: number;
   specularIntensity: number;
   // Metallic Shader settings
   metallic: number;
-  // Toon Shader settings
-  toonSteps: number;          // 2 to 5 cel bands
-  toonSoftness: number;       // 0.01 to 0.25 band edge feather
-  shadowDepth: number;        // shadow tint / darkness
   // Simple Anime Shader settings
-  animeWarmth: number;        // 0.0 to 1.5 warm skin/fill lift
-  animeHairSpec: number;      // 0.0 to 1.8 anime specular ribbon
-  // DLSS5 Shader settings
-  dlssSharpness: number;      // 0.0 to 1.5 micro-detail clarity
-  dlssClarity: number;        // 0.0 to 1.5 local contrast & crispness
-  dlssSkinGlow: number;       // 0.0 to 1.5 subtle SSS & polish
-  // Realistic PBR / Ray / Skin / Bodycam Shader settings
-  sssStrength: number;        // 0.0 to 1.8 subsurface scatter bleed
-  clearcoat: number;          // 0.0 to 1.5 dual-layer clearcoat / wet sheen
-  aoStrength: number;         // 0.0 to 1.5 micro-cavity ambient occlusion
-  exposure: number;           // 0.55 to 1.65 linear HDR exposure
-  bodycamBeam: number;        // 0.0 to 2.0 co-axial chest-mounted light beam
-  bodycamGrit: number;        // 0.0 to 1.5 micro-surface grit & edge relief
-  bodycamGrain: number;       // 0.0 to 1.5 shadow-weighted CMOS ISO sensor grain
+  animeWarmth: number;           // 0.0 to 1.5 warm skin/fill lift
+  animeHairSpec: number;         // 0.0 to 1.8 anime specular ribbon
+  animeOutlineEnabled: boolean;  // Toggle black outlines on model ON/OFF
+  animeOutlineWidth: number;     // 0.4 to 2.4 outline thickness scale
 }
 
 export type ZZZPresetId =
@@ -221,7 +198,8 @@ export interface UserPhysicsVault {
   secondCustomPresets: SecondJiggleCustomPreset[];
 }
 
-export type VideoExportQuality = 'mobile_720p_60' | 'native_60' | 'lite_30';
+export type VideoResolutionOption = '720p' | '1080p' | 'native';
+export type VideoFpsOption = 30 | 60;
 
 export interface StudioAppSettings {
   version: number;
@@ -250,7 +228,8 @@ export interface StudioAppSettings {
   studioBeatEnabled: boolean;
   eyeTracking: boolean;
   autoBlink: boolean;
-  exportQuality: VideoExportQuality;
+  videoResolution: VideoResolutionOption;
+  videoFps: VideoFpsOption;
   transparentSnapshot: boolean;
   showFreeViewHud: boolean;
   showFloatingPause: boolean;
@@ -259,9 +238,23 @@ export interface StudioAppSettings {
   playbackSpeed?: number;
   loopPlayback?: boolean;
   uiSettings: UiHudSettings;
-  shadersPlus: ShadersPlusConfig;
   stageSettings: StageSettings;
+  vmdCameraSettings?: VmdCameraSettings;
 }
+
+export interface VmdCameraSettings {
+  followChar: boolean;
+  heightOffsetY: number;
+  distanceScale: number;
+  timeOffsetSec: number;
+}
+
+export const DEFAULT_VMD_CAMERA_SETTINGS: VmdCameraSettings = {
+  followChar: true,
+  heightOffsetY: 0,
+  distanceScale: 1.0,
+  timeOffsetSec: 0,
+};
 
 export interface FullStudioSettingsBackup extends UserPhysicsVault {
   studioSettings: StudioAppSettings;
@@ -438,6 +431,7 @@ export interface VMDCameraKeyframe {
   rotation: [number, number, number];
   fov: number;
   perspective: boolean;
+  interp?: Uint8Array;
 }
 
 export interface ParsedVMD {
@@ -496,6 +490,35 @@ export interface LoadedMMDStage {
   }>;
 }
 
+export type FloorShaderMode =
+  | 'default'
+  | 'cyber_pulse'
+  | 'mirror_gloss'
+  | 'holo_grid'
+  | 'velvet_matte'
+  | 'disco_wave';
+
+export type SkyboxPreset =
+  | 'auto'
+  | 'cosmic_nebula'
+  | 'tokyo_midnight'
+  | 'sakura_twilight'
+  | 'cyber_horizon'
+  | 'golden_sunset'
+  | 'aurora_borealis'
+  | 'crimson_eclipse'
+  | 'pastel_dream'
+  | 'emerald_mist'
+  | 'off';
+
+export type NeonLineColorPreset =
+  | 'electric_blue'
+  | 'cyan'
+  | 'magenta'
+  | 'gold'
+  | 'emerald'
+  | 'rainbow';
+
 export interface StageSettings {
   activeStageId: string | null;
   stageName: string | null;
@@ -508,6 +531,18 @@ export interface StageSettings {
   hideDefaultFloor: boolean;
   hideDefaultGrid: boolean;
   stageShadows: boolean;
+  floorShaderMode: FloorShaderMode;
+  floorShaderIntensity: number;
+  floorReflection: boolean;
+  floorReflectionStrength: number;
+  skyboxPreset: SkyboxPreset;
+  skyboxBrightness: number;
+  skyboxRotation: number;
+  neonLinesEnabled: boolean;
+  neonLinesColor: NeonLineColorPreset;
+  neonLinesSpeed: number;
+  neonLinesGlow: number;
+  hiddenBuiltinStageIds: string[];
 }
 
 export const DEFAULT_STAGE_SETTINGS: StageSettings = {
@@ -522,7 +557,76 @@ export const DEFAULT_STAGE_SETTINGS: StageSettings = {
   hideDefaultFloor: true,
   hideDefaultGrid: false,
   stageShadows: true,
+  floorShaderMode: 'default',
+  floorShaderIntensity: 1.0,
+  floorReflection: true,
+  floorReflectionStrength: 0.55,
+  skyboxPreset: 'auto',
+  skyboxBrightness: 1.0,
+  skyboxRotation: 0,
+  neonLinesEnabled: true,
+  neonLinesColor: 'electric_blue',
+  neonLinesSpeed: 1.2,
+  neonLinesGlow: 1.2,
+  hiddenBuiltinStageIds: [],
 };
+
+export type BuiltinStagePreset =
+  | 'cyber_arena'
+  | 'idol_concert'
+  | 'idol_sakura_shrine'
+  | 'idol_prism_crystal'
+  | 'idol_starlight_rooftop'
+  | 'idol_neon_shibuya'
+  | 'idol_galaxy_orbit'
+  | 'idol_golden_opera'
+  | 'idol_candy_pop'
+  | 'idol_gothic_moon'
+  | 'idol_sunset_beach'
+  | 'idol_matsuri_lantern'
+  | 'idol_holo_matrix'
+  | 'idol_arctic_aurora'
+  | 'idol_cyber_mecha'
+  | 'idol_angelic_cloud'
+  | 'idol_velvet_jazz'
+  | 'idol_bamboo_zen'
+  | 'idol_steampunk_clock'
+  | 'idol_ocean_aquarium'
+  | 'idol_fire_volcano'
+  | 'idol_pastel_carousel'
+  | 'idol_mirror_labyrinth'
+  | 'idol_retro_arcade'
+  | 'idol_autumn_maple'
+  | 'idol_winter_snowglobe'
+  | 'idol_egypt_solar'
+  | 'idol_cyber_train'
+  | 'idol_flower_meadow'
+  | 'idol_lightning_storm'
+  | 'idol_royal_chess'
+  | 'idol_cherry_cafeteria'
+  | 'idol_samurai_dojo'
+  | 'idol_space_shuttle'
+  | 'idol_fairy_forest'
+  | 'idol_disco_fever'
+  | 'idol_pyramid_laser'
+  | 'idol_pirate_galleon'
+  | 'idol_butterfly_sanctuary'
+  | 'idol_viking_hall'
+  | 'idol_library_arcane'
+  | 'idol_desert_oasis'
+  | 'idol_circuit_racer'
+  | 'idol_bamboo_waterfall'
+  | 'idol_clocktower_night'
+  | 'idol_emerald_gazebo';
+
+export interface BuiltinStageCatalogItem {
+  preset: BuiltinStagePreset;
+  stageId: string;
+  name: string;
+  shortName: string;
+  accentHex: string;
+  category: 'arena' | 'idol';
+}
 
 export interface CachedAssetEntry {
   id: string;
@@ -532,44 +636,7 @@ export interface CachedAssetEntry {
   createdAt: number;
 }
 
-export type PostProcessTarget = 'all' | 'models' | 'stage';
-
-export interface ShadersPlusLayerConfig {
-  bloomEnabled: boolean;
-  bloomStrength: number;     // 0.1 to 4.0
-  bloomRadius: number;       // 0.05 to 1.5
-  bloomThreshold: number;    // 0.05 to 0.95
-  motionBlurEnabled: boolean;
-  motionBlurAmount: number;  // 0.1 to 1.5
-}
-
-export interface ShadersPlusConfig {
-  models: ShadersPlusLayerConfig;
-  stage: ShadersPlusLayerConfig;
-}
-
-export const DEFAULT_SHADERS_PLUS_LAYER_CONFIG: ShadersPlusLayerConfig = {
-  bloomEnabled: false,
-  bloomStrength: 1.35,
-  bloomRadius: 0.65,
-  bloomThreshold: 0.42,
-  motionBlurEnabled: false,
-  motionBlurAmount: 0.65,
-};
-
-export const DEFAULT_SHADERS_PLUS_CONFIG: ShadersPlusConfig = {
-  models: { ...DEFAULT_SHADERS_PLUS_LAYER_CONFIG },
-  stage: { ...DEFAULT_SHADERS_PLUS_LAYER_CONFIG },
-};
-
-export function cloneDefaultShadersPlusConfig(): ShadersPlusConfig {
-  return {
-    models: { ...DEFAULT_SHADERS_PLUS_LAYER_CONFIG },
-    stage: { ...DEFAULT_SHADERS_PLUS_LAYER_CONFIG },
-  };
-}
-
-export type DockTab = 'import' | 'physics' | 'shaders' | 'shaders_plus' | 'fps_boost' | 'editor' | 'ui' | 'export';
+export type DockTab = 'import' | 'stages' | 'physics' | 'shaders' | 'fps_boost' | 'editor' | 'ui' | 'export';
 
 export type UiThemePresetId =
   | 'cyber_neon'

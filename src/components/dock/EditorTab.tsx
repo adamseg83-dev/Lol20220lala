@@ -43,13 +43,16 @@ import {
   CameraViewMode,
   CastFormation,
   CustomCameraKeyframe,
+  DEFAULT_VMD_CAMERA_SETTINGS,
   ExtendedPosePreset,
   LoadedMMDModel,
   ModelPartInfo,
   MorphQuickPreset,
+  ParsedVMD,
   SavedModelState,
   SceneCharacterSummary,
   StageInteractionMode,
+  VmdCameraSettings,
 } from '../../types';
 import { DEFAULT_BODY_PROPORTIONS } from '../../mmd/ShaderLibrary';
 import { CAMERA_PRESET_ORDER, DEFAULT_CAMERA_PRESETS, SimpleCameraRecipe } from '../../mmd/CameraPresets';
@@ -84,6 +87,8 @@ export interface EditorTabProps {
   camCreatorPlaying: boolean;
   camKeyframes: CustomCameraKeyframe[];
   hasVMDCamera: boolean;
+  activeCameraVMD: ParsedVMD | null;
+  vmdCameraSettings: VmdCameraSettings;
   autoOrbit360: boolean;
   showSkeleton: boolean;
   showAxes: boolean;
@@ -159,6 +164,9 @@ export interface EditorTabProps {
   cameraParentFollowRot: boolean;
   onCameraParentBoneChange: (bone: CameraParentBone) => void;
   onToggleCameraParentFollowRot: () => void;
+  onVmdCameraSettingsChange: (next: VmdCameraSettings) => void;
+  onClearCameraVMD: () => void;
+  onUploadCameraVMD: (files: FileList | File[]) => void;
   onApplyPosePreset: (preset: ExtendedPosePreset) => void;
   onMirrorPose: () => void;
   onCopyPose: () => void;
@@ -271,6 +279,8 @@ export const EditorTab: React.FC<EditorTabProps> = React.memo((props) => {
     camCreatorPlaying,
     camKeyframes,
     hasVMDCamera,
+    activeCameraVMD,
+    vmdCameraSettings,
     autoOrbit360,
     showSkeleton,
     showAxes,
@@ -340,6 +350,9 @@ export const EditorTab: React.FC<EditorTabProps> = React.memo((props) => {
     cameraParentFollowRot,
     onCameraParentBoneChange,
     onToggleCameraParentFollowRot,
+    onVmdCameraSettingsChange,
+    onClearCameraVMD,
+    onUploadCameraVMD,
     onApplyPosePreset,
     onMirrorPose,
     onCopyPose,
@@ -924,18 +937,139 @@ export const EditorTab: React.FC<EditorTabProps> = React.memo((props) => {
             )}
           </div>
 
-          {/* VMD Camera Info when not in Free View */}
-          {cameraMode !== 'free360' && (
-            <div className="text-[10px] neon-pink border border-[#ff4fd8]/40 rounded px-2 py-1.5 flex items-center justify-between gap-2">
-              <span className="truncate">Playing VMD Camera Track</span>
-              <button
-                onClick={() => onCameraModeChange('free360')}
-                className="shrink-0 px-2 py-0.5 rounded border border-[#00f5ff] neon-cyan text-[9.5px] font-semibold bg-transparent"
-              >
-                Switch Free View
-              </button>
+          {/* VMD Camera Track & Calibration Card */}
+          <div className="p-2 rounded-lg border border-[#ff4fd8]/45 space-y-1.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="min-w-0 flex-1">
+                <div className="text-[10.5px] font-semibold neon-pink truncate">
+                  {activeCameraVMD
+                    ? `${translateMMDName(activeCameraVMD.name, 'Camera')}`
+                    : 'VMD Camera Motion'}
+                </div>
+                <div className="text-[9.5px] neon-ui/80 font-mono-tabular">
+                  {activeCameraVMD
+                    ? `${activeCameraVMD.cameraFrames.length} kf · ${activeCameraVMD.duration.toFixed(1)}s`
+                    : 'No camera .vmd loaded'}
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <label className="min-h-[26px] px-2 rounded border border-[#00f5ff]/80 neon-cyan text-[9.5px] font-semibold flex items-center gap-1 cursor-pointer bg-transparent">
+                  <Camera className="w-3 h-3" />
+                  <span>Import .vmd</span>
+                  <input
+                    type="file"
+                    multiple
+                    accept=".vmd,.zip"
+                    onChange={(e) => {
+                      if (e.target.files?.length) onUploadCameraVMD(e.target.files);
+                      e.target.value = '';
+                    }}
+                    className="sr-only"
+                  />
+                </label>
+                {activeCameraVMD && (
+                  <button
+                    type="button"
+                    onClick={onClearCameraVMD}
+                    title="Clear VMD camera track"
+                    aria-label="Clear VMD camera track"
+                    className="min-h-[26px] px-1.5 rounded border border-[#ff4fd8]/75 neon-pink bg-transparent flex items-center justify-center"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
             </div>
-          )}
+
+            {hasVMDCamera && (
+              <div className="space-y-1.5 pt-1 border-t border-cyan-300/20">
+                <div className="flex items-center justify-between gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onCameraModeChange(cameraMode === 'vmd' ? 'free360' : 'vmd')}
+                    className={`min-h-[26px] px-2 rounded border text-[10px] font-semibold bg-transparent flex items-center gap-1 ${
+                      cameraMode === 'vmd'
+                        ? 'border-[#ff4fd8] neon-pink'
+                        : 'border-[#00f5ff] neon-cyan'
+                    }`}
+                  >
+                    {cameraMode === 'vmd' ? <Pause className="w-2.5 h-2.5" /> : <Play className="w-2.5 h-2.5" />}
+                    <span>{cameraMode === 'vmd' ? 'Switch Free 360°' : 'Play VMD Camera'}</span>
+                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onVmdCameraSettingsChange({
+                          ...vmdCameraSettings,
+                          followChar: !vmdCameraSettings.followChar,
+                        })
+                      }
+                      title="Anchor VMD camera to follow active character position and facing"
+                      className={`min-h-[26px] px-2 rounded border text-[9.5px] font-semibold bg-transparent ${
+                        vmdCameraSettings.followChar
+                          ? 'border-[#00ffaa] neon-green'
+                          : 'border-cyan-300/35 neon-ui opacity-70'
+                      }`}
+                    >
+                      Follow Char {vmdCameraSettings.followChar ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onVmdCameraSettingsChange({ ...DEFAULT_VMD_CAMERA_SETTINGS })}
+                      title="Reset VMD camera calibration"
+                      aria-label="Reset VMD camera calibration"
+                      className="min-h-[26px] px-1.5 rounded border border-cyan-300/45 neon-cyan bg-transparent flex items-center justify-center"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {cameraMode === 'vmd' && (
+                  <div className="space-y-1.5 pt-0.5">
+                    <SliderRow
+                      label="Height Offset"
+                      value={vmdCameraSettings.heightOffsetY}
+                      defaultValue={0}
+                      min={-0.8}
+                      max={0.8}
+                      step={0.02}
+                      unit="m"
+                      onChange={(v) =>
+                        onVmdCameraSettingsChange({ ...vmdCameraSettings, heightOffsetY: v })
+                      }
+                    />
+                    <SliderRow
+                      label="Distance Scale"
+                      value={vmdCameraSettings.distanceScale}
+                      defaultValue={1.0}
+                      min={0.4}
+                      max={2.0}
+                      step={0.05}
+                      unit="x"
+                      rose
+                      onChange={(v) =>
+                        onVmdCameraSettingsChange({ ...vmdCameraSettings, distanceScale: v })
+                      }
+                    />
+                    <SliderRow
+                      label="Sync Offset"
+                      value={vmdCameraSettings.timeOffsetSec}
+                      defaultValue={0}
+                      min={-2.0}
+                      max={2.0}
+                      step={0.05}
+                      unit="s"
+                      onChange={(v) =>
+                        onVmdCameraSettingsChange({ ...vmdCameraSettings, timeOffsetSec: v })
+                      }
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* FREE VIEW ONLY CONTROLS (shown strictly in Free View when Camera Motion Maker is OFF) */}
           {cameraMode === 'free360' && !camCreatorEnabled && (

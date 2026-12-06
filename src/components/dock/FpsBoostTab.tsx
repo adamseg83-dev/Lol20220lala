@@ -94,7 +94,7 @@ export const FpsBoostTab: React.FC<FpsBoostTabProps> = React.memo((props) => {
           </div>
 
           <button
-            onClick={() => onMaxDprFpsLockChange(isLocked ? 0 : 40)}
+            onClick={() => onMaxDprFpsLockChange(isLocked ? 0 : 45)}
             className={`min-h-[24px] px-2 rounded text-[10px] font-semibold border bg-transparent flex items-center gap-1 shrink-0 ${
               isLocked
                 ? 'border-[#ffe135] neon-amber'
@@ -130,7 +130,7 @@ export const FpsBoostTab: React.FC<FpsBoostTabProps> = React.memo((props) => {
                     : 'border-cyan-300/35 neon-ui hover:border-[#00f5ff]/75'
                 }`}
               >
-                {val} FPS{val === 40 ? ' · Default' : ''}
+                {val} FPS{val === 45 ? ' · Default' : ''}
               </button>
             );
           })}
@@ -150,12 +150,11 @@ export const FpsBoostTab: React.FC<FpsBoostTabProps> = React.memo((props) => {
         <SliderRow
           label="Custom FPS Target"
           value={isLocked ? maxDprFpsLock : 60}
-          defaultValue={40}
+          defaultValue={45}
           min={15}
           max={60}
           step={1}
           unit=" FPS"
-          decimals={0}
           onChange={(v) => onMaxDprFpsLockChange(Math.round(v))}
         />
       </div>

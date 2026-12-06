@@ -15,16 +15,17 @@ import {
   StageBackdrop,
   StudioAppSettings,
   UserPhysicsVault,
-  VideoExportQuality,
+  VideoResolutionOption,
+  VideoFpsOption,
   ZZZCustomPreset,
   ZZZPhysicsConfig,
-  ShadersPlusConfig,
-  ShadersPlusLayerConfig,
-  PostProcessTarget,
-  cloneDefaultShadersPlusConfig,
-  DEFAULT_SHADERS_PLUS_LAYER_CONFIG,
   DEFAULT_STAGE_SETTINGS,
   StageSettings,
+  FloorShaderMode,
+  SkyboxPreset,
+  NeonLineColorPreset,
+  DEFAULT_VMD_CAMERA_SETTINGS,
+  VmdCameraSettings,
 } from '../types';
 import { loadUserVaultRecord, saveUserVaultRecord } from './AssetCache';
 import {
@@ -294,90 +295,54 @@ const VALID_BACKDROPS = new Set<StageBackdrop>([
 
 const VALID_DOCK_TABS = new Set<DockTab>([
   'import',
+  'stages',
   'physics',
   'shaders',
-  'shaders_plus',
   'fps_boost',
   'editor',
   'ui',
   'export',
 ]);
 
-export const STUDIO_SETTINGS_SCHEMA_VERSION = 5;
+const VALID_FLOOR_SHADERS = new Set<FloorShaderMode>([
+  'default',
+  'cyber_pulse',
+  'mirror_gloss',
+  'holo_grid',
+  'velvet_matte',
+  'disco_wave',
+]);
 
-function sanitizeLayerPost(
-  raw: Partial<ShadersPlusLayerConfig> | undefined,
-  fallback: ShadersPlusLayerConfig
-): ShadersPlusLayerConfig {
-  if (!raw || typeof raw !== 'object') return { ...fallback };
-  return {
-    bloomEnabled: typeof raw.bloomEnabled === 'boolean' ? raw.bloomEnabled : fallback.bloomEnabled,
-    bloomStrength: clampNum(raw.bloomStrength, 0.1, 4.5, fallback.bloomStrength),
-    bloomRadius: clampNum(raw.bloomRadius, 0.05, 1.5, fallback.bloomRadius),
-    bloomThreshold: clampNum(raw.bloomThreshold, 0.02, 1.0, fallback.bloomThreshold),
-    motionBlurEnabled: typeof raw.motionBlurEnabled === 'boolean' ? raw.motionBlurEnabled : fallback.motionBlurEnabled,
-    motionBlurAmount: clampNum(raw.motionBlurAmount, 0.1, 1.5, fallback.motionBlurAmount),
-  };
-}
+const VALID_SKYBOX_PRESETS = new Set<SkyboxPreset>([
+  'auto',
+  'cosmic_nebula',
+  'tokyo_midnight',
+  'sakura_twilight',
+  'cyber_horizon',
+  'golden_sunset',
+  'aurora_borealis',
+  'crimson_eclipse',
+  'pastel_dream',
+  'emerald_mist',
+  'off',
+]);
 
-interface LegacyShadersPlusShape {
-  bloomEnabled?: boolean;
-  bloomStrength?: number;
-  bloomRadius?: number;
-  bloomThreshold?: number;
-  bloomTarget?: PostProcessTarget;
-  motionBlurEnabled?: boolean;
-  motionBlurAmount?: number;
-  motionBlurTarget?: PostProcessTarget;
-}
+const VALID_NEON_LINE_COLORS = new Set<NeonLineColorPreset>([
+  'electric_blue',
+  'cyan',
+  'magenta',
+  'gold',
+  'emerald',
+  'rainbow',
+]);
 
-function sanitizeShadersPlus(
-  raw: (Partial<ShadersPlusConfig> & LegacyShadersPlusShape) | undefined,
-  fallback: ShadersPlusConfig
-): ShadersPlusConfig {
-  if (!raw || typeof raw !== 'object') {
-    return { models: { ...fallback.models }, stage: { ...fallback.stage } };
-  }
-  if (raw.models || raw.stage) {
-    return {
-      models: sanitizeLayerPost(raw.models, fallback.models),
-      stage: sanitizeLayerPost(raw.stage, fallback.stage),
-    };
-  }
-  // Migrate legacy single-config saves seamlessly into models & stage
-  const legacyBloomTarget = raw.bloomTarget ?? 'all';
-  const legacyBlurTarget = raw.motionBlurTarget ?? 'all';
-  const baseBloom = Boolean(raw.bloomEnabled);
-  const baseBlur = Boolean(raw.motionBlurEnabled);
-  const strength = clampNum(raw.bloomStrength, 0.1, 4.5, DEFAULT_SHADERS_PLUS_LAYER_CONFIG.bloomStrength);
-  const radius = clampNum(raw.bloomRadius, 0.05, 1.5, DEFAULT_SHADERS_PLUS_LAYER_CONFIG.bloomRadius);
-  const threshold = clampNum(raw.bloomThreshold, 0.02, 1.0, DEFAULT_SHADERS_PLUS_LAYER_CONFIG.bloomThreshold);
-  const blurAmt = clampNum(raw.motionBlurAmount, 0.1, 1.5, DEFAULT_SHADERS_PLUS_LAYER_CONFIG.motionBlurAmount);
-  return {
-    models: {
-      bloomEnabled: baseBloom && (legacyBloomTarget === 'all' || legacyBloomTarget === 'models'),
-      bloomStrength: strength,
-      bloomRadius: radius,
-      bloomThreshold: threshold,
-      motionBlurEnabled: baseBlur && (legacyBlurTarget === 'all' || legacyBlurTarget === 'models'),
-      motionBlurAmount: blurAmt,
-    },
-    stage: {
-      bloomEnabled: baseBloom && (legacyBloomTarget === 'all' || legacyBloomTarget === 'stage'),
-      bloomStrength: strength,
-      bloomRadius: radius,
-      bloomThreshold: threshold,
-      motionBlurEnabled: baseBlur && (legacyBlurTarget === 'all' || legacyBlurTarget === 'stage'),
-      motionBlurAmount: blurAmt,
-    },
-  };
-}
+export const STUDIO_SETTINGS_SCHEMA_VERSION = 10;
 
 export function sanitizeStageSettings(
   raw: Partial<StageSettings> | undefined,
   fallback: StageSettings = DEFAULT_STAGE_SETTINGS
 ): StageSettings {
-  if (!raw || typeof raw !== 'object') return { ...fallback };
+  if (!raw || typeof raw !== 'object') return { ...fallback, hiddenBuiltinStageIds: [...fallback.hiddenBuiltinStageIds] };
   return {
     activeStageId: typeof raw.activeStageId === 'string' ? raw.activeStageId : fallback.activeStageId,
     stageName: typeof raw.stageName === 'string' ? raw.stageName : fallback.stageName,
@@ -390,6 +355,29 @@ export function sanitizeStageSettings(
     hideDefaultFloor: typeof raw.hideDefaultFloor === 'boolean' ? raw.hideDefaultFloor : fallback.hideDefaultFloor,
     hideDefaultGrid: typeof raw.hideDefaultGrid === 'boolean' ? raw.hideDefaultGrid : fallback.hideDefaultGrid,
     stageShadows: typeof raw.stageShadows === 'boolean' ? raw.stageShadows : fallback.stageShadows,
+    floorShaderMode:
+      typeof raw.floorShaderMode === 'string' && VALID_FLOOR_SHADERS.has(raw.floorShaderMode as FloorShaderMode)
+        ? (raw.floorShaderMode as FloorShaderMode)
+        : fallback.floorShaderMode,
+    floorShaderIntensity: clampNum(raw.floorShaderIntensity, 0, 2.5, fallback.floorShaderIntensity),
+    floorReflection: typeof raw.floorReflection === 'boolean' ? raw.floorReflection : fallback.floorReflection,
+    floorReflectionStrength: clampNum(raw.floorReflectionStrength, 0, 1.0, fallback.floorReflectionStrength),
+    skyboxPreset:
+      typeof raw.skyboxPreset === 'string' && VALID_SKYBOX_PRESETS.has(raw.skyboxPreset as SkyboxPreset)
+        ? (raw.skyboxPreset as SkyboxPreset)
+        : fallback.skyboxPreset,
+    skyboxBrightness: clampNum(raw.skyboxBrightness, 0.1, 2.5, fallback.skyboxBrightness),
+    skyboxRotation: clampNum(raw.skyboxRotation, 0, 360, fallback.skyboxRotation),
+    neonLinesEnabled: typeof raw.neonLinesEnabled === 'boolean' ? raw.neonLinesEnabled : fallback.neonLinesEnabled,
+    neonLinesColor:
+      typeof raw.neonLinesColor === 'string' && VALID_NEON_LINE_COLORS.has(raw.neonLinesColor as NeonLineColorPreset)
+        ? (raw.neonLinesColor as NeonLineColorPreset)
+        : fallback.neonLinesColor,
+    neonLinesSpeed: clampNum(raw.neonLinesSpeed, 0.1, 4.0, fallback.neonLinesSpeed),
+    neonLinesGlow: clampNum(raw.neonLinesGlow, 0.1, 2.5, fallback.neonLinesGlow),
+    hiddenBuiltinStageIds: Array.isArray(raw.hiddenBuiltinStageIds)
+      ? raw.hiddenBuiltinStageIds.filter((x): x is string => typeof x === 'string')
+      : [...fallback.hiddenBuiltinStageIds],
   };
 }
 
@@ -397,7 +385,7 @@ export function createDefaultStudioAppSettings(): StudioAppSettings {
   return {
     version: STUDIO_SETTINGS_SCHEMA_VERSION,
     updatedAt: Date.now(),
-    shaderId: 'ue5_pbr',
+    shaderId: 'simple_anime',
     shaderSettings: createDefaultShaderSettingsMap(),
     backdrop: 'obsidian',
     showGrid: true,
@@ -413,7 +401,7 @@ export function createDefaultStudioAppSettings(): StudioAppSettings {
     cameraPresets: loadSavedCameraPresets(),
     camKeyframes: [],
     perfMode: 'helio_60fps',
-    maxDprFpsLock: 40,
+    maxDprFpsLock: 45,
     audioVolume: 0.85,
     audioMuted: false,
     audioOffset: 0,
@@ -421,7 +409,8 @@ export function createDefaultStudioAppSettings(): StudioAppSettings {
     studioBeatEnabled: true,
     eyeTracking: true,
     autoBlink: true,
-    exportQuality: 'mobile_720p_60',
+    videoResolution: '1080p',
+    videoFps: 60,
     transparentSnapshot: false,
     showFreeViewHud: true,
     showFloatingPause: true,
@@ -430,8 +419,21 @@ export function createDefaultStudioAppSettings(): StudioAppSettings {
     playbackSpeed: 1.0,
     loopPlayback: true,
     uiSettings: { ...DEFAULT_UI_HUD_SETTINGS },
-    shadersPlus: cloneDefaultShadersPlusConfig(),
     stageSettings: { ...DEFAULT_STAGE_SETTINGS },
+    vmdCameraSettings: { ...DEFAULT_VMD_CAMERA_SETTINGS },
+  };
+}
+
+function sanitizeVmdCameraSettings(
+  raw: Partial<VmdCameraSettings> | undefined,
+  fallback: VmdCameraSettings = DEFAULT_VMD_CAMERA_SETTINGS
+): VmdCameraSettings {
+  if (!raw || typeof raw !== 'object') return { ...fallback };
+  return {
+    followChar: typeof raw.followChar === 'boolean' ? raw.followChar : fallback.followChar,
+    heightOffsetY: clampNum(raw.heightOffsetY, -1.5, 1.5, fallback.heightOffsetY),
+    distanceScale: clampNum(raw.distanceScale, 0.3, 2.5, fallback.distanceScale),
+    timeOffsetSec: clampNum(raw.timeOffsetSec, -2.5, 2.5, fallback.timeOffsetSec),
   };
 }
 
@@ -440,7 +442,7 @@ function clampNum(val: unknown, min: number, max: number, fallback: number): num
 }
 
 export function normalizeStudioAppSettings(
-  raw: Partial<StudioAppSettings>,
+  raw: Partial<StudioAppSettings> & { exportQuality?: string },
   fallback: StudioAppSettings
 ): StudioAppSettings {
   const shaderId: ShaderId =
@@ -460,8 +462,14 @@ export function normalizeStudioAppSettings(
         const v = incoming[k];
         if (k === 'keyLightTint') {
           if (typeof v === 'string' && v.trim()) cleaned.keyLightTint = v.trim();
+        } else if (k === 'animeOutlineEnabled') {
+          if (typeof v === 'boolean') cleaned.animeOutlineEnabled = v;
         } else if (typeof v === 'number' && Number.isFinite(v)) {
-          (cleaned[k] as number) = v;
+          if (k === 'animeOutlineWidth') {
+            cleaned.animeOutlineWidth = clampNum(v, 0.4, 2.4, base.animeOutlineWidth);
+          } else {
+            (cleaned[k] as number) = v;
+          }
         }
       });
       shaderSettings[id] = cleaned;
@@ -483,10 +491,24 @@ export function normalizeStudioAppSettings(
       : fallback.autoCenterMode;
   const perfMode: PerformanceMode =
     raw.perfMode === 'helio_60fps' || raw.perfMode === 'native_max' ? raw.perfMode : fallback.perfMode;
-  const exportQuality: VideoExportQuality =
-    raw.exportQuality === 'mobile_720p_60' || raw.exportQuality === 'native_60' || raw.exportQuality === 'lite_30'
-      ? raw.exportQuality
-      : fallback.exportQuality;
+
+  let videoResolution: VideoResolutionOption = fallback.videoResolution ?? '1080p';
+  if (raw.videoResolution === '720p' || raw.videoResolution === '1080p' || raw.videoResolution === 'native') {
+    videoResolution = raw.videoResolution;
+  } else if (raw.exportQuality === 'mobile_720p_60') {
+    videoResolution = '720p';
+  } else if (raw.exportQuality === 'native_60') {
+    videoResolution = '1080p';
+  } else if (raw.exportQuality === 'lite_30') {
+    videoResolution = '720p';
+  }
+
+  let videoFps: VideoFpsOption = fallback.videoFps ?? 60;
+  if (raw.videoFps === 30 || raw.videoFps === 60) {
+    videoFps = raw.videoFps;
+  } else if (raw.exportQuality === 'lite_30') {
+    videoFps = 30;
+  }
 
   const cameraPresets = {} as Record<CameraPreset, CameraPresetConfig>;
   for (const id of CAMERA_PRESET_ORDER) {
@@ -539,7 +561,7 @@ export function normalizeStudioAppSettings(
     maxDprFpsLock:
       raw.maxDprFpsLock === 0
         ? 0
-        : Math.round(clampNum(raw.maxDprFpsLock, 15, 60, fallback.maxDprFpsLock ?? 40)),
+        : Math.round(clampNum(raw.maxDprFpsLock, 15, 60, fallback.maxDprFpsLock ?? 45)),
     audioVolume: clampNum(raw.audioVolume, 0, 1, fallback.audioVolume),
     audioMuted: typeof raw.audioMuted === 'boolean' ? raw.audioMuted : fallback.audioMuted,
     audioOffset: clampNum(raw.audioOffset, -0.5, 0.5, fallback.audioOffset),
@@ -547,7 +569,8 @@ export function normalizeStudioAppSettings(
     studioBeatEnabled: typeof raw.studioBeatEnabled === 'boolean' ? raw.studioBeatEnabled : fallback.studioBeatEnabled,
     eyeTracking: typeof raw.eyeTracking === 'boolean' ? raw.eyeTracking : fallback.eyeTracking,
     autoBlink: typeof raw.autoBlink === 'boolean' ? raw.autoBlink : fallback.autoBlink,
-    exportQuality,
+    videoResolution,
+    videoFps,
     transparentSnapshot:
       typeof raw.transparentSnapshot === 'boolean' ? raw.transparentSnapshot : fallback.transparentSnapshot,
     showFreeViewHud:
@@ -564,8 +587,11 @@ export function normalizeStudioAppSettings(
     loopPlayback:
       typeof raw.loopPlayback === 'boolean' ? raw.loopPlayback : (fallback.loopPlayback ?? true),
     uiSettings: sanitizeUiHudSettings(raw.uiSettings, fallback.uiSettings),
-    shadersPlus: sanitizeShadersPlus(raw.shadersPlus, fallback.shadersPlus),
     stageSettings: sanitizeStageSettings(raw.stageSettings, fallback.stageSettings),
+    vmdCameraSettings: sanitizeVmdCameraSettings(
+      raw.vmdCameraSettings,
+      fallback.vmdCameraSettings ?? DEFAULT_VMD_CAMERA_SETTINGS
+    ),
   };
 }
 

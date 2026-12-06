@@ -1,14 +1,16 @@
 import React, { useRef, useState } from 'react';
 import { Download, FileArchive, Image as ImageIcon, Save, ShieldCheck, Upload, Video } from 'lucide-react';
-import { VideoExportQuality } from '../../types';
+import { VideoFpsOption, VideoResolutionOption } from '../../types';
 
 export interface ExportTabProps {
-  exportQuality: VideoExportQuality;
+  videoResolution: VideoResolutionOption;
+  videoFps: VideoFpsOption;
   isRecording: boolean;
   recordingSeconds: number;
   transparentSnapshot: boolean;
   exportStatus: string;
-  onExportQualityChange: (q: VideoExportQuality) => void;
+  onResolutionChange: (r: VideoResolutionOption) => void;
+  onFpsChange: (fps: VideoFpsOption) => void;
   onToggleRecording: () => void;
   onToggleTransparentSnapshot: () => void;
   onCapturePNG: () => void;
@@ -28,12 +30,14 @@ function formatTime(sec: number): string {
 
 export const ExportTab: React.FC<ExportTabProps> = React.memo((props) => {
   const {
-    exportQuality,
+    videoResolution,
+    videoFps,
     isRecording,
     recordingSeconds,
     transparentSnapshot,
     exportStatus,
-    onExportQualityChange,
+    onResolutionChange,
+    onFpsChange,
     onToggleRecording,
     onToggleTransparentSnapshot,
     onCapturePNG,
@@ -121,33 +125,64 @@ export const ExportTab: React.FC<ExportTabProps> = React.memo((props) => {
         )}
       </div>
 
-      <div className="bg-transparent p-2 rounded-lg border border-[#ff4fd8]/55 space-y-1.5">
+      {/* Video Record with Resolution & FPS Selectors */}
+      <div className="bg-transparent p-2 rounded-lg border border-[#ff4fd8]/55 space-y-2">
         <div className="flex items-center gap-1.5 text-[11px] font-semibold neon-pink">
           <Video className="w-3.5 h-3.5" />
-          <span>Video Record</span>
+          <span>Video Record Settings</span>
         </div>
-        <div className="grid grid-cols-3 gap-1">
-          {(
-            [
-              ['mobile_720p_60', '720p60'],
-              ['native_60', '1080p60'],
-              ['lite_30', 'Lite30'],
-            ] as const
-          ).map(([qId, qLabel]) => (
-            <button
-              key={qId}
-              disabled={isRecording}
-              onClick={() => onExportQualityChange(qId)}
-              className={`min-h-[24px] px-1 rounded text-[10px] font-semibold border bg-transparent whitespace-nowrap ${
-                exportQuality === qId
-                  ? 'border-[#ff4fd8] neon-pink'
-                  : 'border-cyan-300/35 neon-ui'
-              }`}
-            >
-              {qLabel}
-            </button>
-          ))}
+
+        <div className="space-y-1">
+          <div className="text-[10px] neon-ui/80 font-medium">Resolution Selector</div>
+          <div className="grid grid-cols-3 gap-1">
+            {(
+              [
+                ['720p', '720p HD'],
+                ['1080p', '1080p FHD'],
+                ['native', 'Native'],
+              ] as const
+            ).map(([resId, resLabel]) => (
+              <button
+                key={resId}
+                disabled={isRecording}
+                onClick={() => onResolutionChange(resId)}
+                className={`min-h-[26px] px-1 rounded text-[10px] font-semibold border bg-transparent whitespace-nowrap ${
+                  videoResolution === resId
+                    ? 'border-[#ff4fd8] neon-pink'
+                    : 'border-cyan-300/35 neon-ui'
+                }`}
+              >
+                {resLabel}
+              </button>
+            ))}
+          </div>
         </div>
+
+        <div className="space-y-1">
+          <div className="text-[10px] neon-ui/80 font-medium">FPS Selector</div>
+          <div className="grid grid-cols-2 gap-1">
+            {(
+              [
+                [30, '30 FPS'],
+                [60, '60 FPS'],
+              ] as const
+            ).map(([fpsVal, fpsLabel]) => (
+              <button
+                key={fpsVal}
+                disabled={isRecording}
+                onClick={() => onFpsChange(fpsVal)}
+                className={`min-h-[26px] px-1 rounded text-[10px] font-semibold border bg-transparent whitespace-nowrap ${
+                  videoFps === fpsVal
+                    ? 'border-[#00ffaa] neon-green'
+                    : 'border-cyan-300/35 neon-ui'
+                }`}
+              >
+                {fpsLabel}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <button
           onClick={onToggleRecording}
           className={`min-h-[30px] w-full rounded-lg text-[11px] font-semibold border bg-transparent flex items-center justify-center ${
@@ -156,7 +191,7 @@ export const ExportTab: React.FC<ExportTabProps> = React.memo((props) => {
               : 'border-[#ff4fd8]/85 neon-pink'
           }`}
         >
-          {isRecording ? `Stop (${formatTime(recordingSeconds)})` : 'Start Video Record'}
+          {isRecording ? `Stop Record (${formatTime(recordingSeconds)})` : 'Start Video Record'}
         </button>
       </div>
 

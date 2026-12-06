@@ -10,6 +10,7 @@ import {
   Download,
   FolderOpen,
   Hand,
+  Landmark,
   Layers,
   Move,
   Palette,
@@ -24,12 +25,14 @@ import {
   User,
   Volume2,
   VolumeX,
+  Zap,
 } from 'lucide-react';
 import {
   AutoCenterMode,
   BodyProportions,
   BonePoseOffset,
   BuiltinMotionPreset,
+  BuiltinStagePreset,
   CachedAssetEntry,
   CameraCreatorMode,
   CameraKeyframeCurve,
@@ -46,6 +49,7 @@ import {
   ModelPartInfo,
   MorphQuickPreset,
   ParsedVMD,
+  PerformanceMode,
   PhysicsEngineMode,
   SavedModelState,
   SceneCharacterSummary,
@@ -57,17 +61,19 @@ import {
   StageInteractionMode,
   TapJiggleZone,
   UiHudSettings,
-  VideoExportQuality,
+  VideoResolutionOption,
+  VideoFpsOption,
   ZZZCustomPreset,
   ZZZPhysicsConfig,
-  ShadersPlusConfig,
   StageSettings,
+  VmdCameraSettings,
 } from '../types';
 import { SimpleCameraRecipe } from '../mmd/CameraPresets';
 import { ImportTab } from './dock/ImportTab';
+import { StagesTab } from './dock/StagesTab';
 import { PhysicsTab } from './dock/PhysicsTab';
 import { ShadersTab } from './dock/ShadersTab';
-import { ShadersPlusTab } from './dock/ShadersPlusTab';
+import { FpsBoostTab } from './dock/FpsBoostTab';
 import { EditorTab } from './dock/EditorTab';
 import { UiTab } from './dock/UiTab';
 import { ExportTab } from './dock/ExportTab';
@@ -122,6 +128,11 @@ export interface StudioDockProps {
   onPreviewCamKeyframe: (kf: CustomCameraKeyframe) => void;
   onFocusFace: () => void;
   hasVMDCamera: boolean;
+  activeCameraVMD: ParsedVMD | null;
+  vmdCameraSettings: VmdCameraSettings;
+  onVmdCameraSettingsChange: (next: VmdCameraSettings) => void;
+  onClearCameraVMD: () => void;
+  onUploadCameraVMD: (files: FileList | File[]) => void;
   onCameraModeChange: (mode: CameraViewMode) => void;
   autoOrbit360: boolean;
   onToggleAutoOrbit360: () => void;
@@ -194,13 +205,13 @@ export interface StudioDockProps {
   onSelectBuiltinModel: (v: 'aria_idol' | 'luna_cyber') => void;
   stageSettings: StageSettings;
   activeStageInfo: { id: string; name: string; vertexCount: number; triangleCount: number; visible: boolean } | null;
-  onSelectBuiltinStage: (preset: 'cyber_arena' | 'idol_concert') => void;
+  onSelectBuiltinStage: (preset: BuiltinStagePreset) => void;
   onClearStage: () => void;
   onStageSettingsChange: (next: StageSettings) => void;
   activeVMD: ParsedVMD | null;
   onSelectBuiltinVMD: (preset: BuiltinMotionPreset) => void;
   onClearVMD: () => void;
-  onUploadFiles: (files: FileList | File[], target?: 'model' | 'stage') => void;
+  onUploadFiles: (files: FileList | File[], target?: 'model' | 'stage' | 'camera') => void;
   importStatus: string;
   cachedAssets: CachedAssetEntry[];
   onLoadCachedAsset: (entry: CachedAssetEntry) => void;
@@ -277,8 +288,10 @@ export interface StudioDockProps {
   onApplyMorphPreset: (preset: MorphQuickPreset) => void;
 
   // Export & APK
-  exportQuality: VideoExportQuality;
-  onExportQualityChange: (q: VideoExportQuality) => void;
+  videoResolution: VideoResolutionOption;
+  videoFps: VideoFpsOption;
+  onResolutionChange: (r: VideoResolutionOption) => void;
+  onFpsChange: (fps: VideoFpsOption) => void;
   isRecording: boolean;
   recordingSeconds: number;
   onToggleRecording: () => void;
@@ -299,9 +312,15 @@ export interface StudioDockProps {
   showFloatingPause: boolean;
   onToggleFloatingPause: () => void;
   onResetFloatingPausePos: () => void;
-  shadersPlus: ShadersPlusConfig;
-  onShadersPlusChange: (next: ShadersPlusConfig) => void;
-  onResetShadersPlus: () => void;
+
+
+  // FPS Boost & Frame Lock
+  perfMode: PerformanceMode;
+  onSelectPerfMode: (mode: PerformanceMode) => void;
+  maxDprFpsLock: number;
+  onMaxDprFpsLockChange: (fps: number) => void;
+  liveFps: number;
+  pixelRatio: number;
 }
 
 function formatTime(sec: number): string {
@@ -313,9 +332,10 @@ function formatTime(sec: number): string {
 
 const TAB_ITEMS: { id: DockTab; label: string; icon: React.ReactNode }[] = [
   { id: 'import', label: 'Import', icon: <FolderOpen className="w-3.5 h-3.5" /> },
+  { id: 'stages', label: 'Stages', icon: <Landmark className="w-3.5 h-3.5" /> },
   { id: 'physics', label: 'Physics', icon: <Sparkles className="w-3.5 h-3.5" /> },
   { id: 'shaders', label: 'Shaders', icon: <Layers className="w-3.5 h-3.5" /> },
-  { id: 'shaders_plus', label: 'Shaders++', icon: <Sparkles className="w-3.5 h-3.5" /> },
+  { id: 'fps_boost', label: 'FPS Boost', icon: <Zap className="w-3.5 h-3.5" /> },
   { id: 'editor', label: 'Editor', icon: <User className="w-3.5 h-3.5" /> },
   { id: 'ui', label: 'UI', icon: <Palette className="w-3.5 h-3.5" /> },
   { id: 'export', label: 'Export', icon: <Download className="w-3.5 h-3.5" /> },
@@ -372,6 +392,11 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
     onPreviewCamKeyframe,
     onFocusFace,
     hasVMDCamera,
+    activeCameraVMD,
+    vmdCameraSettings,
+    onVmdCameraSettingsChange,
+    onClearCameraVMD,
+    onUploadCameraVMD,
     onCameraModeChange,
     autoOrbit360,
     onToggleAutoOrbit360,
@@ -497,8 +522,10 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
     morphValues,
     onMorphChange,
     onApplyMorphPreset,
-    exportQuality,
-    onExportQualityChange,
+    videoResolution,
+    videoFps,
+    onResolutionChange,
+    onFpsChange,
     isRecording,
     recordingSeconds,
     onToggleRecording,
@@ -517,9 +544,13 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
     showFloatingPause,
     onToggleFloatingPause,
     onResetFloatingPausePos,
-    shadersPlus,
-    onShadersPlusChange,
-    onResetShadersPlus,
+
+    perfMode,
+    onSelectPerfMode,
+    maxDprFpsLock,
+    onMaxDprFpsLockChange,
+    liveFps,
+    pixelRatio,
   } = props;
 
   const [uiScale, setUiScale] = useState<number>(0.7);
@@ -527,9 +558,10 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
   // Lazy-mount each tab on first visit, then keep warm in DOM via hidden CSS class for <4ms tab switching
   const [visitedTabs, setVisitedTabs] = useState<Record<DockTab, boolean>>(() => ({
     import: activeTab === 'import',
+    stages: activeTab === 'stages',
     physics: activeTab === 'physics',
     shaders: activeTab === 'shaders',
-    shaders_plus: activeTab === 'shaders_plus',
+    fps_boost: activeTab === 'fps_boost',
     editor: activeTab === 'editor',
     ui: activeTab === 'ui',
     export: activeTab === 'export',
@@ -540,6 +572,7 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
   }, [activeTab]);
 
   // Per-section scroll-safe precautions against accidental touch dragging while scrolling
+  const [stagesLocked, setStagesLocked] = useState(false);
   const [physicsLocked, setPhysicsLocked] = useState(false);
   const [shaderControlsLocked, setShaderControlsLocked] = useState(true);
   const [shapeLocked, setShapeLocked] = useState(true);
@@ -547,6 +580,7 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
   const [morphsLocked, setMorphsLocked] = useState(true);
   const [uiLocked, setUiLocked] = useState(false);
 
+  const toggleStagesLock = useCallback(() => setStagesLocked((l) => !l), []);
   const togglePhysicsLock = useCallback(() => setPhysicsLocked((l) => !l), []);
   const toggleShaderLock = useCallback(() => setShaderControlsLocked((l) => !l), []);
   const toggleShapeLock = useCallback(() => setShapeLocked((l) => !l), []);
@@ -555,6 +589,7 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
   const toggleUiLock = useCallback(() => setUiLocked((l) => !l), []);
 
   const anySliderUnlocked =
+    !stagesLocked ||
     !physicsLocked ||
     !shaderControlsLocked ||
     !shapeLocked ||
@@ -564,6 +599,7 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
 
   const toggleAllSliderLocks = useCallback(() => {
     const nextLocked = anySliderUnlocked;
+    setStagesLocked(nextLocked);
     setPhysicsLocked(nextLocked);
     setShaderControlsLocked(nextLocked);
     setShapeLocked(nextLocked);
@@ -587,7 +623,7 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
   return (
     <div className="fixed top-10 right-1.5 z-20 flex flex-col items-end pointer-events-none neon-ui">
       {/* Top-Right Size Adjuster + Quick Touch Mode + Auto-Center + Collapse Pill */}
-      <div className="pointer-events-auto mb-1 flex flex-wrap items-center justify-end gap-1 max-w-[calc(100vw-12px)]">
+      <div className="pointer-events-auto ui-hud-strip mb-1 flex flex-wrap items-center justify-end gap-1 max-w-[calc(100vw-12px)]">
         <button
           onClick={onToggleFreeViewHud}
           title="Turn the bottom Free View polygon & bones HUD ON or OFF"
@@ -846,6 +882,7 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
                 importMode={importMode}
                 activeBuiltinModel={activeBuiltinModel}
                 activeVMD={activeVMD}
+                activeCameraVMD={activeCameraVMD}
                 audioTrack={audioTrack}
                 audioVolume={audioVolume}
                 audioOffset={audioOffset}
@@ -856,13 +893,12 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
                 onUploadFiles={onUploadFiles}
                 onSelectBuiltinModel={onSelectBuiltinModel}
                 onAddBuiltinModel={onAddBuiltinModel}
-                stageSettings={stageSettings}
                 activeStageInfo={activeStageInfo}
-                onSelectBuiltinStage={onSelectBuiltinStage}
                 onClearStage={onClearStage}
-                onStageSettingsChange={onStageSettingsChange}
+                onOpenStagesTab={() => onTabChange('stages')}
                 onSelectBuiltinVMD={onSelectBuiltinVMD}
                 onClearVMD={onClearVMD}
+                onClearCameraVMD={onClearCameraVMD}
                 onSelectCharacter={onSelectCharacter}
                 onCloneCharacter={onCloneCharacter}
                 onToggleCharacterVisible={onToggleCharacterVisible}
@@ -875,6 +911,21 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
                 onToggleStudioBeat={onToggleStudioBeat}
                 onLoadCachedAsset={onLoadCachedAsset}
                 onDeleteCachedAsset={onDeleteCachedAsset}
+              />
+            </div>
+          )}
+
+          {visitedTabs.stages && (
+            <div className={activeTab === 'stages' ? 'block dock-tab-panel' : 'hidden'}>
+              <StagesTab
+                stageSettings={stageSettings}
+                activeStageInfo={activeStageInfo}
+                locked={stagesLocked}
+                onToggleLock={toggleStagesLock}
+                onSelectBuiltinStage={onSelectBuiltinStage}
+                onClearStage={onClearStage}
+                onStageSettingsChange={onStageSettingsChange}
+                onUploadStageFiles={onUploadFiles}
               />
             </div>
           )}
@@ -928,14 +979,17 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
             </div>
           )}
 
-          {visitedTabs.shaders_plus && (
-            <div className={activeTab === 'shaders_plus' ? 'block dock-tab-panel' : 'hidden'}>
-              <ShadersPlusTab
-                config={shadersPlus}
-                onChange={onShadersPlusChange}
-                onReset={onResetShadersPlus}
-                locked={shaderControlsLocked}
-                onToggleLock={toggleShaderLock}
+
+
+          {visitedTabs.fps_boost && (
+            <div className={activeTab === 'fps_boost' ? 'block dock-tab-panel' : 'hidden'}>
+              <FpsBoostTab
+                perfMode={perfMode}
+                onSelectPerfMode={onSelectPerfMode}
+                maxDprFpsLock={maxDprFpsLock}
+                onMaxDprFpsLockChange={onMaxDprFpsLockChange}
+                liveFps={liveFps}
+                pixelRatio={pixelRatio}
               />
             </div>
           )}
@@ -960,6 +1014,8 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
                 camCreatorPlaying={camCreatorPlaying}
                 camKeyframes={camKeyframes}
                 hasVMDCamera={hasVMDCamera}
+                activeCameraVMD={activeCameraVMD}
+                vmdCameraSettings={vmdCameraSettings}
                 autoOrbit360={autoOrbit360}
                 showSkeleton={showSkeleton}
                 showAxes={showAxes}
@@ -1029,6 +1085,9 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
                 cameraParentFollowRot={cameraParentFollowRot}
                 onCameraParentBoneChange={onCameraParentBoneChange}
                 onToggleCameraParentFollowRot={onToggleCameraParentFollowRot}
+                onVmdCameraSettingsChange={onVmdCameraSettingsChange}
+                onClearCameraVMD={onClearCameraVMD}
+                onUploadCameraVMD={onUploadCameraVMD}
                 onApplyPosePreset={onApplyPosePreset}
                 onMirrorPose={onMirrorPose}
                 onCopyPose={onCopyPose}
@@ -1071,12 +1130,14 @@ export const StudioDock: React.FC<StudioDockProps> = React.memo((props) => {
           {visitedTabs.export && (
             <div className={activeTab === 'export' ? 'block dock-tab-panel' : 'hidden'}>
               <ExportTab
-                exportQuality={exportQuality}
+                videoResolution={videoResolution}
+                videoFps={videoFps}
                 isRecording={isRecording}
                 recordingSeconds={recordingSeconds}
                 transparentSnapshot={transparentSnapshot}
                 exportStatus={exportStatus}
-                onExportQualityChange={onExportQualityChange}
+                onResolutionChange={onResolutionChange}
+                onFpsChange={onFpsChange}
                 onToggleRecording={onToggleRecording}
                 onToggleTransparentSnapshot={onToggleTransparentSnapshot}
                 onCapturePNG={onCapturePNG}

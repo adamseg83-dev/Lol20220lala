@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { MMDIKSolver } from './MMDIKSolver';
 import {
   AutoCenterMode,
@@ -13,6 +14,7 @@ import {
   CastFormation,
   CustomCameraKeyframe,
   ExtendedPosePreset,
+  FloorShaderMode,
   LoadedMMDModel,
   MorphQuickPreset,
   ParsedVMD,
@@ -27,96 +29,20 @@ import {
   StageInteractionMode,
   StageRenderStats,
   TapJiggleZone,
-  VideoExportQuality,
+  VideoResolutionOption,
+  VideoFpsOption,
   ZZZPhysicsConfig,
-  ShadersPlusConfig,
-  ShadersPlusLayerConfig,
-  cloneDefaultShadersPlusConfig,
   LoadedMMDStage,
   StageSettings,
   DEFAULT_STAGE_SETTINGS,
+  BuiltinStagePreset,
+  VmdCameraSettings,
+  DEFAULT_VMD_CAMERA_SETTINGS,
 } from '../types';
-import { createCyberArenaStage, createIdolConcertStage, disposeStage } from './StagePresets';
+import { createBuiltinStage, disposeStage } from './StagePresets';
 import { parseStageFile } from './StageParser';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
-import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js';
-import { CopyShader } from 'three/examples/jsm/shaders/CopyShader.js';
-import { SmoothMotionBlurPass } from './SmoothMotionBlurPass';
-
-class StageDepthPass extends Pass {
-  scene: THREE.Scene;
-  camera: THREE.Camera;
-  clearColor = new THREE.Color(0x000000);
-
-  constructor(scene: THREE.Scene, camera: THREE.Camera) {
-    super();
-    this.scene = scene;
-    this.camera = camera;
-    this.needsSwap = false;
-  }
-
-  render(
-    renderer: THREE.WebGLRenderer,
-    _writeBuffer: THREE.WebGLRenderTarget,
-    readBuffer: THREE.WebGLRenderTarget
-  ) {
-    const oldAutoClear = renderer.autoClear;
-    const oldBg = this.scene.background;
-    const oldFog = this.scene.fog;
-    const oldClearAlpha = renderer.getClearAlpha();
-    renderer.autoClear = false;
-    this.scene.background = null;
-    this.scene.fog = null;
-
-    renderer.setRenderTarget(this.renderToScreen ? null : readBuffer);
-    renderer.setClearColor(this.clearColor, 0);
-    renderer.clear(true, true, false);
-
-    // Depth-only pass for Stage (Layer 1) so occluded model parts behind stage props stay hidden
-    this.camera.layers.set(1);
-    renderer.state.buffers.color.setMask(false, false, false, false);
-    renderer.render(this.scene, this.camera);
-    renderer.state.buffers.color.setMask(true, true, true, true);
-    this.camera.layers.set(0);
-
-    this.scene.background = oldBg;
-    this.scene.fog = oldFog;
-    renderer.setClearAlpha(oldClearAlpha);
-    renderer.autoClear = oldAutoClear;
-  }
-}
-
-interface LayerPostPipeline {
-  composer: EffectComposer;
-  stageDepthPass: StageDepthPass;
-  renderPass: RenderPass;
-  bloomPass: UnrealBloomPass;
-  motionBlurPass: SmoothMotionBlurPass;
-  outputPass: OutputPass;
-  fxaaPass: ShaderPass;
-}
-
-function sameLayerPostSettings(a: ShadersPlusLayerConfig, b: ShadersPlusLayerConfig): boolean {
-  if (a.bloomEnabled !== b.bloomEnabled || a.motionBlurEnabled !== b.motionBlurEnabled) return false;
-  if (a.bloomEnabled) {
-    if (
-      Math.abs(a.bloomStrength - b.bloomStrength) > 0.01 ||
-      Math.abs(a.bloomRadius - b.bloomRadius) > 0.01 ||
-      Math.abs(a.bloomThreshold - b.bloomThreshold) > 0.01
-    ) {
-      return false;
-    }
-  }
-  if (a.motionBlurEnabled && Math.abs(a.motionBlurAmount - b.motionBlurAmount) > 0.01) {
-    return false;
-  }
-  return true;
-}
+import { StageSkybox } from './StageSkybox';
+import { NeonLineSystem } from './NeonLineSystem';
 import {
   cloneDefaultCameraPresets,
   evaluateCustomCameraTrack,
@@ -124,10 +50,13 @@ import {
 import {
   applyShaderPresetToModel,
   createGlobalShaderUniforms,
+  createMMDOutlineMeshes,
   DEFAULT_BODY_PROPORTIONS,
   DEFAULT_PER_SHADER_PARAMS,
+  disposeOutlineMeshes,
   JiggleShaderUniforms,
   syncAnatomyUniforms,
+  syncModelOutlineVisibility,
 } from './ShaderLibrary';
 import { clonePartOverrides, DEFAULT_ZZZ_CONFIG, ZZZPhysicsEngine } from './ZZZPhysicsEngine';
 import { DEFAULT_SECOND_CONFIG, SecondJigglePhysicsEngine } from './SecondJigglePhysicsEngine';
@@ -140,6 +69,8 @@ import {
   evaluateVMDCameraAtTime,
 } from './VMDParser';
 import { audioSyncManager } from './AudioSyncManager';
+
+
 
 // Pre-allocated math helpers (zero GC inside render loop & tap raycast)
 const _camTarget = new THREE.Vector3(0, 0.95, 0);
@@ -182,6 +113,9 @@ const _parentInvPrevQ = new THREE.Quaternion();
 const _nearRefPos = new THREE.Vector3();
 const _parentDeltaQ = new THREE.Quaternion();
 const _parentDeltaPos = new THREE.Vector3();
+const _stageBBox = new THREE.Box3();
+const _floorZeroColor = new THREE.Color(0x000000);
+const _floorTmpColor = new THREE.Color();
 const _parentRelVec = new THREE.Vector3();
 
 interface GazeRigState {
@@ -247,6 +181,7 @@ interface CompiledMorphOverrideEntry {
 export interface SceneCharacterSlot {
   id: string;
   model: LoadedMMDModel;
+  outlineMeshes: THREE.SkinnedMesh[];
   uniforms: JiggleShaderUniforms;
   jiggleEngine: ZZZPhysicsEngine;
   secondJiggleEngine: SecondJigglePhysicsEngine;
@@ -283,6 +218,8 @@ export interface SceneCharacterSlot {
   holdYaw: number;
   holdYawVel: number;
   holdTargetYaw: number;
+  blushTimer: number;
+  smileTimer: number;
 }
 
 interface CameraHistorySnapshot {
@@ -332,13 +269,13 @@ export class MMDStageEngine {
   isSoftwareGl = false;
   isMobileDevice = false;
   performanceMode: PerformanceMode = 'helio_60fps';
-  maxDprFpsLock = 40;
+  maxDprFpsLock = 45;
   private lastRenderTickMs = 0;
   private dynamicDprScale = 1.5;
   private shadowFrameParity = false;
   private shadowDirty = true;
 
-  // Lighting & Stage
+  // Lighting, Stage, Skybox & Animated Neon Lines
   keyLight: THREE.DirectionalLight;
   rimLight: THREE.DirectionalLight;
   hemiLight: THREE.HemisphereLight;
@@ -348,6 +285,11 @@ export class MMDStageEngine {
   activeCharRing: THREE.Mesh;
   private contactShadowTex: THREE.CanvasTexture;
   private currentBackdrop: StageBackdrop = 'obsidian';
+  private floorBaseColor = new THREE.Color(0x11141e);
+  private stageEnvRT: THREE.WebGLRenderTarget | null = null;
+  private stageEnvMap: THREE.Texture | null = null;
+  private stageSkybox: StageSkybox;
+  private neonLineSystem: NeonLineSystem;
   showGrid = true;
   showAxes = false;
   shadowsEnabled = true;
@@ -369,12 +311,11 @@ export class MMDStageEngine {
     offsetZ: 0,
     lastNotifyMs: 0,
   };
-  private mainPipeline: LayerPostPipeline | null = null;
-  private modelsPipeline: LayerPostPipeline | null = null;
-  private compositeQuad: FullScreenQuad | null = null;
 
   // Motion & Playback
   activeVMD: ParsedVMD | null = null;
+  activeCameraVMD: ParsedVMD | null = null;
+  vmdCameraSettings: VmdCameraSettings = { ...DEFAULT_VMD_CAMERA_SETTINGS };
   isPlaying = true;
   loopPlayback = true;
   currentTime = 0;
@@ -430,13 +371,12 @@ export class MMDStageEngine {
     ...DEFAULT_SECOND_CONFIG,
     parts: clonePartOverrides(DEFAULT_SECOND_CONFIG.parts),
   };
-  shadersPlus: ShadersPlusConfig = cloneDefaultShadersPlusConfig();
   customStage: LoadedMMDStage | null = null;
   stageSettings: StageSettings = { ...DEFAULT_STAGE_SETTINGS };
   private lastMeasuredFps = 60;
 
-  shaderId: ShaderId = 'ue5_pbr';
-  shaderParams: ShaderParams = { ...DEFAULT_PER_SHADER_PARAMS.ue5_pbr };
+  shaderId: ShaderId = 'simple_anime';
+  shaderParams: ShaderParams = { ...DEFAULT_PER_SHADER_PARAMS.simple_anime };
 
   private frameId = 0;
   private disposed = false;
@@ -529,7 +469,7 @@ export class MMDStageEngine {
     this.scene.background = new THREE.Color(0x0b0d12);
     this.scene.fog = new THREE.FogExp2(0x0b0d12, 0.045);
 
-    this.camera = new THREE.PerspectiveCamera(40, w / h, 0.08, 600);
+    this.camera = new THREE.PerspectiveCamera(40, w / h, 0.12, 220);
     this.camera.position.set(0, 1.15, 2.75);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -586,16 +526,40 @@ export class MMDStageEngine {
     this.rimLight.layers.enable(1);
     this.scene.add(this.rimLight);
 
-    // Lightweight Lambert stage floor saves ~35% fragment shader cost on mobile GPUs
+    // Precompute lightweight PMREM room environment strictly for floor/stage PBR reflections (0 multi-pass cost)
+    if (!this.isSoftwareGl) {
+      try {
+        const pmrem = new THREE.PMREMGenerator(this.renderer);
+        const envScene = new RoomEnvironment();
+        this.stageEnvRT = pmrem.fromScene(envScene, 0.04);
+        this.stageEnvMap = this.stageEnvRT.texture;
+        envScene.dispose();
+        pmrem.dispose();
+      } catch {
+        this.stageEnvRT = null;
+        this.stageEnvMap = null;
+      }
+    }
+
+    // Standard PBR studio floor supports Floor Shaders + glossy envMap Floor Reflection cleanly
     const floorGeo = new THREE.CircleGeometry(14, 32);
-    const floorMat = new THREE.MeshLambertMaterial({
+    const floorMat = new THREE.MeshStandardMaterial({
       color: 0x11141e,
+      roughness: 0.85,
+      metalness: 0.1,
     });
     this.floorMesh = new THREE.Mesh(floorGeo, floorMat);
     this.floorMesh.rotation.x = -Math.PI / 2;
+    this.floorMesh.position.y = -0.002;
     this.floorMesh.receiveShadow = !this.isSoftwareGl;
     this.floorMesh.layers.set(1);
     this.scene.add(this.floorMesh);
+
+    this.stageSkybox = new StageSkybox();
+    this.scene.add(this.stageSkybox.mesh);
+
+    this.neonLineSystem = new NeonLineSystem();
+    this.scene.add(this.neonLineSystem.group);
 
     this.gridHelper = new THREE.GridHelper(10, 20, 0x2a324a, 0x181d2c);
     this.gridHelper.position.y = 0.004;
@@ -607,6 +571,8 @@ export class MMDStageEngine {
     this.axesHelper.visible = this.showAxes;
     this.axesHelper.layers.set(1);
     this.scene.add(this.axesHelper);
+
+    this.applyStageVisualEffects();
 
     const ringGeo = new THREE.RingGeometry(0.32, 0.37, 40);
     const ringMat = new THREE.MeshBasicMaterial({
@@ -657,7 +623,6 @@ export class MMDStageEngine {
       const w = this.container.clientWidth || window.innerWidth;
       const h = this.container.clientHeight || window.innerHeight;
       this.renderer.setSize(w, h);
-      this.syncComposerSize(w, h, targetDpr);
     }
     this.shadowDirty = true;
   }
@@ -667,135 +632,7 @@ export class MMDStageEngine {
     this.lastRenderTickMs = 0;
   }
 
-  private createLayerPipeline(cfg: ShadersPlusLayerConfig): LayerPostPipeline {
-    const w = this.container.clientWidth || window.innerWidth;
-    const h = this.container.clientHeight || window.innerHeight;
-    const targetDpr = this.computeTargetPixelRatio();
-    const desiredSamples = this.isMobileDevice ? 2 : 4;
-    const maxSamples = this.renderer.capabilities.isWebGL2
-      ? Math.min(desiredSamples, this.renderer.capabilities.maxSamples || 0)
-      : 0;
-    const rt = new THREE.WebGLRenderTarget(
-      Math.max(2, Math.floor(w * targetDpr)),
-      Math.max(2, Math.floor(h * targetDpr)),
-      {
-        type: THREE.HalfFloatType,
-        samples: maxSamples,
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-      }
-    );
 
-    const composer = new EffectComposer(this.renderer, rt);
-    composer.setPixelRatio(targetDpr);
-    composer.setSize(w, h);
-
-    const stageDepthPass = new StageDepthPass(this.scene, this.camera);
-    stageDepthPass.enabled = false;
-    composer.addPass(stageDepthPass);
-
-    const renderPass = new RenderPass(this.scene, this.camera);
-    composer.addPass(renderPass);
-
-    const bloomScale = this.isMobileDevice ? 0.5 : 1.0;
-    const bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(Math.max(64, Math.floor(w * bloomScale)), Math.max(64, Math.floor(h * bloomScale))),
-      cfg.bloomStrength * 1.28,
-      cfg.bloomRadius,
-      cfg.bloomThreshold
-    );
-    const highPassUniforms = bloomPass.highPassUniforms as Record<string, THREE.IUniform> | undefined;
-    if (highPassUniforms?.smoothWidth) {
-      highPassUniforms.smoothWidth.value = 0.14;
-    }
-    bloomPass.enabled = cfg.bloomEnabled;
-    composer.addPass(bloomPass);
-
-    const motionBlurPass = new SmoothMotionBlurPass(
-      Math.max(2, Math.floor(w * targetDpr)),
-      Math.max(2, Math.floor(h * targetDpr)),
-      THREE.MathUtils.clamp(0.18 + cfg.motionBlurAmount * 0.48, 0.14, 0.90)
-    );
-    motionBlurPass.enabled = cfg.motionBlurEnabled;
-    composer.addPass(motionBlurPass);
-
-    const outputPass = new OutputPass();
-    composer.addPass(outputPass);
-
-    const fxaaPass = new ShaderPass(FXAAShader);
-    fxaaPass.material.uniforms['resolution'].value.set(
-      1 / Math.max(1, Math.floor(w * targetDpr)),
-      1 / Math.max(1, Math.floor(h * targetDpr))
-    );
-    composer.addPass(fxaaPass);
-
-    return {
-      composer,
-      stageDepthPass,
-      renderPass,
-      bloomPass,
-      motionBlurPass,
-      outputPass,
-      fxaaPass,
-    };
-  }
-
-  private ensureCompositeQuad(): FullScreenQuad {
-    if (!this.compositeQuad) {
-      this.compositeQuad = new FullScreenQuad(
-        new THREE.ShaderMaterial({
-          uniforms: THREE.UniformsUtils.clone(CopyShader.uniforms),
-          vertexShader: CopyShader.vertexShader,
-          fragmentShader: CopyShader.fragmentShader,
-          transparent: true,
-          premultipliedAlpha: true,
-          depthTest: false,
-          depthWrite: false,
-        })
-      );
-    }
-    return this.compositeQuad;
-  }
-
-  private syncLayerPipelineSettings(pipe: LayerPostPipeline, cfg: ShadersPlusLayerConfig) {
-    pipe.bloomPass.enabled = cfg.bloomEnabled;
-    pipe.bloomPass.strength = cfg.bloomStrength * 1.28;
-    pipe.bloomPass.radius = cfg.bloomRadius;
-    pipe.bloomPass.threshold = cfg.bloomThreshold;
-    pipe.motionBlurPass.enabled = cfg.motionBlurEnabled;
-    pipe.motionBlurPass.damp = THREE.MathUtils.clamp(0.18 + cfg.motionBlurAmount * 0.48, 0.14, 0.90);
-  }
-
-  private resizeLayerPipeline(pipe: LayerPostPipeline | null, w: number, h: number, targetDpr: number) {
-    if (!pipe) return;
-    pipe.composer.setPixelRatio(targetDpr);
-    pipe.composer.setSize(w, h);
-    const bloomScale = this.isMobileDevice ? 0.5 : 1.0;
-    pipe.bloomPass.resolution.set(
-      Math.max(64, Math.floor(w * bloomScale)),
-      Math.max(64, Math.floor(h * bloomScale))
-    );
-    pipe.fxaaPass.material.uniforms['resolution'].value.set(
-      1 / Math.max(1, Math.floor(w * targetDpr)),
-      1 / Math.max(1, Math.floor(h * targetDpr))
-    );
-  }
-
-  private disposeLayerPipeline(pipe: LayerPostPipeline | null) {
-    if (!pipe) return;
-    pipe.fxaaPass.dispose();
-    pipe.outputPass.dispose();
-    pipe.motionBlurPass.dispose();
-    pipe.bloomPass.dispose();
-    pipe.renderPass.dispose();
-    pipe.stageDepthPass.dispose();
-    pipe.composer.dispose();
-  }
-
-  private syncComposerSize(w: number, h: number, targetDpr: number) {
-    this.resizeLayerPipeline(this.mainPipeline, w, h, targetDpr);
-    this.resizeLayerPipeline(this.modelsPipeline, w, h, targetDpr);
-  }
 
   get activeCharacter(): SceneCharacterSlot | null {
     return (
@@ -971,6 +808,12 @@ export class MMDStageEngine {
         if (mat) mat.visible = visible;
       }
     }
+    syncModelOutlineVisibility(
+      slot.model,
+      slot.outlineMeshes,
+      this.shaderId,
+      Boolean(this.shaderParams.animeOutlineEnabled)
+    );
 
     slot.poseOverrides.clear();
     Object.entries(saved.poseOverrides || {}).forEach(([boneName, offset]) => {
@@ -1052,6 +895,7 @@ export class MMDStageEngine {
     });
     texturesToDispose.forEach((tex) => tex.dispose());
 
+    disposeOutlineMeshes(slot.outlineMeshes);
     this.scene.remove(slot.model.root);
     slot.model.skinnedMeshes.forEach((m) => {
       m.geometry.dispose();
@@ -1294,7 +1138,8 @@ export class MMDStageEngine {
     jiggleEngine.attachModel(model, uniforms);
     const secondJiggleEngine = new SecondJigglePhysicsEngine();
     secondJiggleEngine.attachModel(model, uniforms);
-    applyShaderPresetToModel(model, this.shaderId, this.shaderParams, uniforms);
+    const outlineMeshes = createMMDOutlineMeshes(model, uniforms);
+    applyShaderPresetToModel(model, this.shaderId, this.shaderParams, uniforms, outlineMeshes);
     uniforms.uLightDirView.value
       .copy(uniforms.uLightDir.value)
       .transformDirection(this.camera.matrixWorldInverse)
@@ -1322,6 +1167,7 @@ export class MMDStageEngine {
     const slot: SceneCharacterSlot = {
       id: model.id,
       model,
+      outlineMeshes,
       uniforms,
       jiggleEngine,
       secondJiggleEngine,
@@ -1358,6 +1204,8 @@ export class MMDStageEngine {
       holdYaw: 0,
       holdYawVel: 0,
       holdTargetYaw: 0,
+      blushTimer: 0,
+      smileTimer: 0,
     };
 
     this.syncSlotWorldTransform(slot);
@@ -1790,6 +1638,21 @@ export class MMDStageEngine {
       } else {
         hit.slot.jiggleEngine.injectImpulse(hit.zone, 1.45);
       }
+      // Trigger realistic blushing & smiling on tap
+      hit.slot.blushTimer = 2.5;
+      hit.slot.smileTimer = 2.0;
+      hit.slot.uniforms.uBlushIntensity.value = 1.0;
+
+      for (const mn of hit.slot.model.morphNames) {
+        const lower = mn.toLowerCase();
+        if (/笑い|smile|happy|にこり|あ/i.test(lower)) {
+          hit.slot.morphOverrides.set(mn, 0.9);
+        }
+        if (/照れ|赤面|blush|shy/i.test(lower)) {
+          hit.slot.morphOverrides.set(mn, 1.0);
+        }
+      }
+      this.syncCompiledMorphOverrides(hit.slot);
       this.callbacks.onPokeFeedback?.(hit.zone);
     }
   };
@@ -1877,65 +1740,42 @@ export class MMDStageEngine {
       const anat = slot.model.anatomy;
       const props = slot.bodyProportions;
 
-      // Priority 1: Precise Chest L / R
+      // Scan all bones in model for universal tappability (hair, tail, skirt, limbs, ribbon, etc.)
+      for (const bone of slot.model.bones) {
+        if (!bone) continue;
+        bone.getWorldPosition(_hitBoneWorld);
+        const bName = bone.name.toLowerCase();
+        let zone: TapJiggleZone = 'all';
+        if (/head|頭|head|face|顔|目/i.test(bName)) zone = 'head';
+        else if (/chest|upper_chest|spine2|上半身|乳|breast/i.test(bName)) {
+          zone = bName.includes('left') || bName.includes('左') || bName.endsWith('.l') ? 'chest_l' : 'chest_r';
+        } else if (/ass|glute|hip|lower_body|下半身|腰|pelvis/i.test(bName)) {
+          zone = bName.includes('left') || bName.includes('左') || bName.endsWith('.l') ? 'ass_l' : 'ass_r';
+        } else if (/thigh|leg|左足|右足|thigh_l|thigh_r|knee|ひざ/i.test(bName)) {
+          zone = bName.includes('left') || bName.includes('左') || bName.endsWith('.l') ? 'thigh_l' : 'thigh_r';
+        } else if (/belly|stomach|spine|abdomen|腹/i.test(bName)) zone = 'belly';
+        else if (/arm|shoulder|hand|wrist|arm_l|arm_r|腕|手/i.test(bName)) {
+          zone = bName.includes('left') || bName.includes('左') || bName.endsWith('.l') ? 'arm_l' : 'arm_r';
+        } else if (/hair|twin|tail|髪|ポニーテール|テール/i.test(bName)) zone = 'head';
+        else if (/skirt|cloth|裾|ribbon|衣|裙/i.test(bName)) zone = 'hips';
+        else zone = 'all';
+
+        const radius = h * 0.12;
+        const t = this.testSphereHit(ray, _hitBoneWorld.x, _hitBoneWorld.y, _hitBoneWorld.z, radius);
+        if (t < bestDist) {
+          bestDist = t;
+          bestSlot = slot;
+          bestZone = zone;
+        }
+      }
+
+      // Priority anatomical zones for high precision
       const boobRad = h * 0.088 * (0.85 + 0.2 * props.boobSize);
-      if (hb.chestLeftBone) {
-        considerBone(slot, 'chest_l', hb.chestLeftBone, boobRad);
-      } else {
-        _hitBoneWorld.set(anat.chestHalfX, anat.chestCenterY, anat.chestCenterZ).applyMatrix4(slot.model.root.matrixWorld);
-        const t = this.testSphereHit(ray, _hitBoneWorld.x, _hitBoneWorld.y, _hitBoneWorld.z, boobRad);
-        if (t < bestDist) { bestDist = t; bestSlot = slot; bestZone = 'chest_l'; }
-      }
-      if (hb.chestRightBone) {
-        considerBone(slot, 'chest_r', hb.chestRightBone, boobRad);
-      } else {
-        _hitBoneWorld.set(-anat.chestHalfX, anat.chestCenterY, anat.chestCenterZ).applyMatrix4(slot.model.root.matrixWorld);
-        const t = this.testSphereHit(ray, _hitBoneWorld.x, _hitBoneWorld.y, _hitBoneWorld.z, boobRad);
-        if (t < bestDist) { bestDist = t; bestSlot = slot; bestZone = 'chest_r'; }
-      }
-
-      // Priority 2: Ass / Glutes L / R
+      if (hb.chestLeftBone) considerBone(slot, 'chest_l', hb.chestLeftBone, boobRad);
+      if (hb.chestRightBone) considerBone(slot, 'chest_r', hb.chestRightBone, boobRad);
       const assRad = h * 0.102 * (0.85 + 0.22 * props.assSize);
-      if (hb.gluteLeftBone) {
-        considerBone(slot, 'ass_l', hb.gluteLeftBone, assRad);
-      } else {
-        _hitBoneWorld.set(anat.hipHalfX, anat.hipCenterY, anat.hipCenterZ).applyMatrix4(slot.model.root.matrixWorld);
-        const t = this.testSphereHit(ray, _hitBoneWorld.x, _hitBoneWorld.y, _hitBoneWorld.z, assRad);
-        if (t < bestDist) { bestDist = t; bestSlot = slot; bestZone = 'ass_l'; }
-      }
-      if (hb.gluteRightBone) {
-        considerBone(slot, 'ass_r', hb.gluteRightBone, assRad);
-      } else {
-        _hitBoneWorld.set(-anat.hipHalfX, anat.hipCenterY, anat.hipCenterZ).applyMatrix4(slot.model.root.matrixWorld);
-        const t = this.testSphereHit(ray, _hitBoneWorld.x, _hitBoneWorld.y, _hitBoneWorld.z, assRad);
-        if (t < bestDist) { bestDist = t; bestSlot = slot; bestZone = 'ass_r'; }
-      }
-
-      // Priority 3: Thighs L / R
-      const thighRad = h * 0.105 * (0.85 + 0.2 * props.thighSize);
-      considerMidpoint(slot, 'thigh_l', hb.thighLeftBone, hb.kneeLeftBone, thighRad);
-      considerMidpoint(slot, 'thigh_r', hb.thighRightBone, hb.kneeRightBone, thighRad);
-
-      // Priority 4: Belly / Waist
-      considerMidpoint(slot, 'belly', hb.chestCenterBone, hb.hipCenterBone, h * 0.115);
-
-      // Priority 5: Arms L / R
-      considerMidpoint(slot, 'arm_l', hb.armLeftBone, hb.elbowLeftBone, h * 0.095);
-      considerMidpoint(slot, 'arm_r', hb.armRightBone, hb.elbowRightBone, h * 0.095);
-
-      // Priority 6: Head & Hair
-      if (hb.headBone) {
-        considerBone(slot, 'head', hb.headBone, h * 0.13);
-      } else {
-        _hitBoneWorld.set(0, h * 0.88, 0).applyMatrix4(slot.model.root.matrixWorld);
-        const t = this.testSphereHit(ray, _hitBoneWorld.x, _hitBoneWorld.y, _hitBoneWorld.z, h * 0.13);
-        if (t < bestDist) { bestDist = t; bestSlot = slot; bestZone = 'head'; }
-      }
-
-      // Broad Lower-Body / Full-Body fallback (calves / skirt / shoulders)
-      if (hb.hipCenterBone) {
-        considerBone(slot, 'hips', hb.hipCenterBone, h * 0.16);
-      }
+      if (hb.gluteLeftBone) considerBone(slot, 'ass_l', hb.gluteLeftBone, assRad);
+      if (hb.gluteRightBone) considerBone(slot, 'ass_r', hb.gluteRightBone, assRad);
     }
 
     return bestSlot ? { slot: bestSlot, zone: bestZone } : null;
@@ -1984,12 +1824,38 @@ export class MMDStageEngine {
   }
 
   setVMDMotion(vmd: ParsedVMD | null) {
+    const prevId = this.activeVMD?.id;
     this.activeVMD = vmd;
     this.currentTime = 0;
+    if (!vmd) {
+      if (this.activeCameraVMD && this.activeCameraVMD.id === prevId) {
+        this.activeCameraVMD = null;
+        if (this.cameraMode === 'vmd') this.setCameraMode('free360', true);
+      }
+    } else if (vmd.hasCamera) {
+      if (!this.activeCameraVMD || !vmd.builtinPreset || this.activeCameraVMD.builtinPreset) {
+        this.activeCameraVMD = vmd;
+      }
+    }
     for (const slot of this.characters) {
       this.resetBonesToRest(slot);
       this.compileVMDForSlot(slot);
     }
+  }
+
+  setCameraVMD(vmd: ParsedVMD | null) {
+    this.activeCameraVMD = vmd && vmd.hasCamera ? vmd : null;
+    if (this.activeCameraVMD) {
+      if (this.cameraMode !== 'vmd') {
+        this.setCameraMode('vmd');
+      }
+    } else if (!this.activeVMD?.hasCamera && this.cameraMode === 'vmd') {
+      this.setCameraMode('free360');
+    }
+  }
+
+  setVmdCameraSettings(next: VmdCameraSettings) {
+    this.vmdCameraSettings = { ...next };
   }
 
   resetBonesToRest(slot?: SceneCharacterSlot) {
@@ -2070,7 +1936,7 @@ export class MMDStageEngine {
     this.keyLight.position.set(Math.sin(azRad) * rHoriz, Math.max(0.6, Math.sin(elRad) * 5.8), Math.cos(azRad) * rHoriz);
     this.keyLight.color.set(params.keyLightTint || '#fff5ea');
     for (const slot of this.characters) {
-      applyShaderPresetToModel(slot.model, id, params, slot.uniforms);
+      applyShaderPresetToModel(slot.model, id, params, slot.uniforms, slot.outlineMeshes);
       slot.uniforms.uLightDirView.value
         .copy(slot.uniforms.uLightDir.value)
         .transformDirection(this.camera.matrixWorldInverse)
@@ -2078,34 +1944,10 @@ export class MMDStageEngine {
     }
   }
 
-  setShadersPlus(cfg: ShadersPlusConfig) {
-    const prev = this.shadersPlus;
-    this.shadersPlus = {
-      models: { ...cfg.models },
-      stage: { ...cfg.stage },
-    };
-    const mActive = cfg.models.bloomEnabled || cfg.models.motionBlurEnabled;
-    const sActive = cfg.stage.bloomEnabled || cfg.stage.motionBlurEnabled;
-    if (this.mainPipeline) {
-      const mainTargetCfg = !sActive && mActive ? cfg.models : cfg.stage;
-      this.syncLayerPipelineSettings(this.mainPipeline, mainTargetCfg);
-      if (
-        (!prev.stage.motionBlurEnabled && cfg.stage.motionBlurEnabled) ||
-        (!prev.models.motionBlurEnabled && cfg.models.motionBlurEnabled)
-      ) {
-        this.mainPipeline.motionBlurPass.reset();
-      }
-    }
-    if (this.modelsPipeline) {
-      this.syncLayerPipelineSettings(this.modelsPipeline, cfg.models);
-      if (!prev.models.motionBlurEnabled && cfg.models.motionBlurEnabled) {
-        this.modelsPipeline.motionBlurPass.reset();
-      }
-    }
-  }
 
-  loadBuiltinStage(preset: 'cyber_arena' | 'idol_concert') {
-    const stage = preset === 'cyber_arena' ? createCyberArenaStage() : createIdolConcertStage();
+
+  loadBuiltinStage(preset: BuiltinStagePreset) {
+    const stage = createBuiltinStage(preset);
     this.mountStage(stage);
     return stage;
   }
@@ -2126,6 +1968,7 @@ export class MMDStageEngine {
       disposeStage(this.customStage, this.scene);
       this.customStage = null;
     }
+    this.tagStageFloorMaterials(stage);
     this.customStage = stage;
     this.scene.add(stage.root);
     this.stageSettings = {
@@ -2138,6 +1981,8 @@ export class MMDStageEngine {
       posZ: 0,
       rotationY: 0,
       scale: 1.0,
+      hideDefaultFloor: stage.hideDefaultFloor ?? this.stageSettings.hideDefaultFloor,
+      hideDefaultGrid: stage.hideDefaultGrid ?? this.stageSettings.hideDefaultGrid,
     };
     this.applyStageTransformAndFlags();
     this.callbacks.onStageChanged?.({
@@ -2147,6 +1992,41 @@ export class MMDStageEngine {
       triangleCount: stage.triangleCount,
       visible: stage.visible,
     });
+  }
+
+  private tagStageFloorMaterials(stage: LoadedMMDStage) {
+    for (let i = 0; i < stage.meshes.length; i++) {
+      const mesh = stage.meshes[i];
+      let isFloorMesh = i === 0;
+      if (!isFloorMesh && mesh.geometry) {
+        if (!mesh.geometry.boundingBox) {
+          mesh.geometry.computeBoundingBox();
+        }
+        const bb = mesh.geometry.boundingBox;
+        if (bb) {
+          _stageBBox.copy(bb);
+          const spanX = _stageBBox.max.x - _stageBBox.min.x;
+          const spanZ = _stageBBox.max.z - _stageBBox.min.z;
+          const spanY = _stageBBox.max.y - _stageBBox.min.y;
+          const topY = mesh.position.y + _stageBBox.max.y;
+          if ((spanX >= 2.0 || spanZ >= 2.0) && topY <= 0.22 && spanY <= 0.65) {
+            isFloorMesh = true;
+          }
+        }
+      }
+      const matList = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+      for (const mat of matList) {
+        if ((mat as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+          const std = mat as THREE.MeshStandardMaterial;
+          if (std.userData.__origEmissiveIntensity === undefined) {
+            std.userData.__origEmissiveIntensity = std.emissiveIntensity;
+          }
+          if (isFloorMesh) {
+            std.userData.__isFloorMat = true;
+          }
+        }
+      }
+    }
   }
 
   clearStage() {
@@ -2196,7 +2076,158 @@ export class MMDStageEngine {
       }
     }
     this.syncStageEnvironmentVisibility();
+    this.applyStageVisualEffects();
     this.shadowDirty = true;
+  }
+
+  private applyFloorEffectToMaterial(
+    std: THREE.MeshStandardMaterial,
+    baseColor: THREE.Color,
+    baseEmissive: THREE.Color,
+    baseEmissiveIntensity: number,
+    baseRoughness: number,
+    baseMetalness: number,
+    mode: FloorShaderMode,
+    intensity: number,
+    reflectionEnabled: boolean,
+    reflectionStrength: number
+  ) {
+    const prevEnv = std.envMap;
+    const clampedIntensity = THREE.MathUtils.clamp(intensity, 0.1, 2.5);
+    const clampedRefl = THREE.MathUtils.clamp(reflectionStrength, 0.0, 1.5);
+
+    std.color.copy(baseColor);
+    std.emissive.copy(baseEmissive);
+
+    let targetEmissiveInt = baseEmissiveIntensity;
+    let targetRoughness = baseRoughness;
+    let targetMetalness = baseMetalness;
+
+    if (mode === 'cyber_pulse') {
+      if (baseEmissive.r + baseEmissive.g + baseEmissive.b < 0.04) {
+        std.emissive.setHex(0x1d8cff);
+      }
+      targetEmissiveInt = Math.max(baseEmissiveIntensity, 0.25) + 0.45 * clampedIntensity;
+      targetRoughness = Math.min(baseRoughness, 0.24);
+      targetMetalness = Math.max(baseMetalness, 0.28);
+    } else if (mode === 'mirror_gloss') {
+      targetRoughness = Math.max(0.03, 0.14 - 0.06 * Math.min(1.5, clampedIntensity));
+      targetMetalness = Math.min(0.9, Math.max(baseMetalness, 0.42 + 0.24 * clampedIntensity));
+    } else if (mode === 'holo_grid') {
+      if (baseEmissive.r + baseEmissive.g + baseEmissive.b < 0.04) {
+        std.emissive.setHex(0x00f5ff);
+      } else {
+        std.emissive.lerp(_floorTmpColor.setHex(0x00f5ff), 0.45);
+      }
+      targetEmissiveInt = Math.max(baseEmissiveIntensity, 0.26) + 0.42 * clampedIntensity;
+      targetRoughness = Math.min(baseRoughness, 0.26);
+      targetMetalness = Math.max(baseMetalness, 0.32);
+    } else if (mode === 'velvet_matte') {
+      targetRoughness = Math.max(baseRoughness, 0.9);
+      targetMetalness = Math.min(baseMetalness, 0.06);
+      targetEmissiveInt = baseEmissiveIntensity * 0.45;
+    } else if (mode === 'disco_wave') {
+      if (baseEmissive.r + baseEmissive.g + baseEmissive.b < 0.04) {
+        std.emissive.setHex(0xff4fd8);
+      }
+      targetEmissiveInt = Math.max(baseEmissiveIntensity, 0.3) + 0.48 * clampedIntensity;
+      targetRoughness = Math.min(baseRoughness, 0.18);
+      targetMetalness = Math.max(baseMetalness, 0.34);
+    }
+
+    if (reflectionEnabled && this.stageEnvMap && mode !== 'velvet_matte') {
+      std.envMap = this.stageEnvMap;
+      std.envMapIntensity = (mode === 'mirror_gloss' ? 1.45 : 0.85) * clampedRefl;
+      if (mode === 'default') {
+        targetRoughness = THREE.MathUtils.lerp(
+          targetRoughness,
+          Math.min(targetRoughness, 0.16),
+          Math.min(1.0, clampedRefl * 0.65)
+        );
+      }
+    } else {
+      std.envMap = null;
+      std.envMapIntensity = 0;
+    }
+
+    std.roughness = THREE.MathUtils.clamp(targetRoughness, 0.02, 1.0);
+    std.metalness = THREE.MathUtils.clamp(targetMetalness, 0.0, 1.0);
+    std.emissiveIntensity = THREE.MathUtils.clamp(targetEmissiveInt, 0.0, 3.0);
+
+    if (prevEnv !== std.envMap) {
+      std.needsUpdate = true;
+    }
+  }
+
+  private applyStageVisualEffects() {
+    const cfg = this.stageSettings;
+    const isTransparentBg = this.currentBackdrop === 'transparent_dark';
+
+    // 1. 3D Skybox
+    this.stageSkybox.configure(
+      isTransparentBg ? 'off' : cfg.skyboxPreset,
+      cfg.activeStageId,
+      cfg.skyboxBrightness,
+      cfg.skyboxRotation
+    );
+
+    // 2. Animated Blue Neon Lines + Zero-Lag Particles
+    this.neonLineSystem.configure(
+      cfg.neonLinesEnabled && !isTransparentBg,
+      cfg.neonLinesColor,
+      cfg.neonLinesSpeed,
+      cfg.neonLinesGlow
+    );
+    this.neonLineSystem.syncToStage(
+      this.customStage?.id ?? null,
+      cfg.posX,
+      cfg.posY,
+      cfg.posZ,
+      cfg.rotationY,
+      cfg.scale
+    );
+
+    // 3. Studio Floor Material Shader & Reflection
+    const studioFloorMat = this.floorMesh.material as THREE.MeshStandardMaterial;
+    this.applyFloorEffectToMaterial(
+      studioFloorMat,
+      this.floorBaseColor,
+      _floorZeroColor,
+      0.0,
+      0.85,
+      0.1,
+      cfg.floorShaderMode,
+      cfg.floorShaderIntensity,
+      cfg.floorReflection,
+      cfg.floorReflectionStrength
+    );
+
+    // 4. Active 3D Stage Deck/Floor Materials Shader & Reflection
+    if (this.customStage) {
+      for (const mat of this.customStage.materials) {
+        if (!(mat as THREE.MeshStandardMaterial).isMeshStandardMaterial) continue;
+        const std = mat as THREE.MeshStandardMaterial;
+        if (!std.userData.__isFloorMat) continue;
+        const orig = this.customStage.originalMaterials.get(mat);
+        if (!orig) continue;
+        const origEmissiveInt =
+          typeof std.userData.__origEmissiveIntensity === 'number'
+            ? std.userData.__origEmissiveIntensity
+            : std.emissiveIntensity;
+        this.applyFloorEffectToMaterial(
+          std,
+          orig.color,
+          orig.emissive,
+          origEmissiveInt,
+          orig.roughness,
+          orig.metalness,
+          cfg.floorShaderMode,
+          cfg.floorShaderIntensity,
+          cfg.floorReflection,
+          cfg.floorReflectionStrength
+        );
+      }
+    }
   }
 
   private syncStageEnvironmentVisibility() {
@@ -2214,12 +2245,14 @@ export class MMDStageEngine {
       }
       // Clear heavy studio fog when a full community stage is visible so distant walls/skydomes stay sharp
       this.scene.fog = null;
+    } else {
+      this.floorMesh.visible = this.currentBackdrop !== 'transparent_dark';
+      this.gridHelper.visible = this.showGrid && this.currentBackdrop !== 'transparent_dark';
     }
   }
 
   setBackdrop(backdrop: StageBackdrop) {
     this.currentBackdrop = backdrop;
-    const floorMat = this.floorMesh.material as THREE.MeshLambertMaterial;
     if (backdrop === 'transparent_dark') {
       this.scene.background = null;
       this.scene.fog = null;
@@ -2229,40 +2262,41 @@ export class MMDStageEngine {
       this.scene.background = new THREE.Color(0x060913);
       this.scene.fog = this.fogEnabled ? new THREE.FogExp2(0x060913, 0.05) : null;
       this.floorMesh.visible = true;
-      floorMat.color.setHex(0x0b1020);
+      this.floorBaseColor.setHex(0x0b1020);
       this.gridHelper.visible = false;
     } else if (backdrop === 'idol_concert') {
       this.scene.background = new THREE.Color(0x160824);
       this.scene.fog = this.fogEnabled ? new THREE.FogExp2(0x1a092e, 0.042) : null;
       this.floorMesh.visible = true;
-      floorMat.color.setHex(0x1f0c33);
+      this.floorBaseColor.setHex(0x1f0c33);
       this.gridHelper.visible = this.showGrid;
     } else if (backdrop === 'cyberpunk_arena') {
       this.scene.background = new THREE.Color(0x03111c);
       this.scene.fog = this.fogEnabled ? new THREE.FogExp2(0x041624, 0.045) : null;
       this.floorMesh.visible = true;
-      floorMat.color.setHex(0x061a29);
+      this.floorBaseColor.setHex(0x061a29);
       this.gridHelper.visible = this.showGrid;
     } else if (backdrop === 'sakura_shrine') {
       this.scene.background = new THREE.Color(0x21101d);
       this.scene.fog = this.fogEnabled ? new THREE.FogExp2(0x281322, 0.038) : null;
       this.floorMesh.visible = true;
-      floorMat.color.setHex(0x2b1724);
+      this.floorBaseColor.setHex(0x2b1724);
       this.gridHelper.visible = this.showGrid;
     } else if (backdrop === 'studio_grid') {
       this.scene.background = new THREE.Color(0x0d1018);
       this.scene.fog = this.fogEnabled ? new THREE.FogExp2(0x0d1018, 0.045) : null;
       this.floorMesh.visible = true;
-      floorMat.color.setHex(0x131824);
+      this.floorBaseColor.setHex(0x131824);
       this.gridHelper.visible = this.showGrid;
     } else {
       this.scene.background = new THREE.Color(0x0b0d12);
       this.scene.fog = this.fogEnabled ? new THREE.FogExp2(0x0b0d12, 0.045) : null;
       this.floorMesh.visible = true;
-      floorMat.color.setHex(0x11141e);
+      this.floorBaseColor.setHex(0x11141e);
       this.gridHelper.visible = this.showGrid;
     }
     this.syncStageEnvironmentVisibility();
+    this.applyStageVisualEffects();
   }
 
   setShowGrid(show: boolean) {
@@ -2315,13 +2349,12 @@ export class MMDStageEngine {
   }
 
   private getEffectiveTimelineDuration(hasCustomCamActive: boolean): number {
-    return Math.max(
-      0.1,
-      this.activeVMD?.duration ||
-        (hasCustomCamActive
-          ? this.getCustomCameraDuration()
-          : audioSyncManager.getActiveTrackDuration() || 8.0)
-    );
+    const danceDur = this.activeVMD?.duration || 0;
+    const camDur = this.activeCameraVMD?.duration || 0;
+    const customDur = hasCustomCamActive ? this.getCustomCameraDuration() : 0;
+    const audioDur = audioSyncManager.getActiveTrackDuration() || 0;
+    const maxDur = Math.max(danceDur, camDur, customDur, audioDur);
+    return Math.max(0.1, maxDur > 0 ? maxDur : 8.0);
   }
 
   stepFrame(deltaFrames: number) {
@@ -2367,6 +2400,12 @@ export class MMDStageEngine {
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     const mat = mats[part.materialIndex];
     if (mat) mat.visible = visible;
+    syncModelOutlineVisibility(
+      slot.model,
+      slot.outlineMeshes,
+      this.shaderId,
+      Boolean(this.shaderParams.animeOutlineEnabled)
+    );
     this.shadowDirty = true;
   }
 
@@ -2380,6 +2419,12 @@ export class MMDStageEngine {
       const mat = mats[part.materialIndex];
       if (mat) mat.visible = visible;
     }
+    syncModelOutlineVisibility(
+      slot.model,
+      slot.outlineMeshes,
+      this.shaderId,
+      Boolean(this.shaderParams.animeOutlineEnabled)
+    );
     this.shadowDirty = true;
   }
 
@@ -3159,7 +3204,8 @@ export class MMDStageEngine {
   }
 
   start60FPSRecording(
-    quality: VideoExportQuality,
+    resolution: VideoResolutionOption,
+    fps: VideoFpsOption,
     onComplete: (blob: Blob, ext: string) => void,
     onError: (msg: string) => void
   ): () => void {
@@ -3173,47 +3219,27 @@ export class MMDStageEngine {
     const origHeight = this.container.clientHeight || window.innerHeight;
     const nativeDpr = window.devicePixelRatio || 1;
 
-    let rawW = origWidth;
-    let rawH = origHeight;
-    let maxEdge = 1280;
-    let maxPixels = 1280 * 720;
-    let targetFps = 60;
-    let bitrate = 3_800_000;
+    let targetW = origWidth;
+    let targetH = origHeight;
 
-    if (quality === 'mobile_720p_60') {
-      const scale = Math.min(nativeDpr, 1.5);
-      rawW = origWidth * scale;
-      rawH = origHeight * scale;
-      maxEdge = 1280;
-      maxPixels = 1280 * 720;
-      targetFps = 60;
-      bitrate = 3_800_000;
-    } else if (quality === 'lite_30') {
-      rawW = origWidth;
-      rawH = origHeight;
-      maxEdge = 960;
-      maxPixels = 960 * 540;
-      targetFps = 30;
-      bitrate = 2_400_000;
+    if (resolution === '720p') {
+      const scale = Math.min(1280 / Math.max(origWidth, 1), nativeDpr, 1.5);
+      targetW = origWidth * scale;
+      targetH = origHeight * scale;
+    } else if (resolution === '1080p') {
+      const scale = Math.min(1920 / Math.max(origWidth, 1), nativeDpr, 2.0);
+      targetW = origWidth * scale;
+      targetH = origHeight * scale;
     } else {
-      // Crisp 1080p60 Native mode: cap at true 1080p pixel budget so mobile encoders never choke on 1440p/4K buffers
-      const scale = this.isMobileDevice ? Math.min(nativeDpr, 1.75) : Math.min(nativeDpr, 1.5);
-      rawW = origWidth * scale;
-      rawH = origHeight * scale;
-      maxEdge = 1920;
-      maxPixels = 1920 * 1080;
-      targetFps = 60;
-      bitrate = 6_200_000;
+      targetW = origWidth * nativeDpr;
+      targetH = origHeight * nativeDpr;
     }
 
-    const edgeRatio = Math.max(rawW, rawH) > maxEdge ? maxEdge / Math.max(rawW, rawH) : 1;
-    const pixelCount = rawW * edgeRatio * (rawH * edgeRatio);
-    const pixelRatioCap = pixelCount > maxPixels ? Math.sqrt(maxPixels / Math.max(1, pixelCount)) : 1;
-    const totalScale = edgeRatio * pixelRatioCap;
+    const targetFps = fps === 30 ? 30 : 60;
+    const bitrate = resolution === '720p' ? 3_200_000 : resolution === '1080p' ? 5_500_000 : 7_500_000;
 
-    // Hardware H.264 / MTK encoders require even (mod 2 === 0) dimensions for fast path
-    const recW = Math.max(320, Math.round(rawW * totalScale) & ~1);
-    const recH = Math.max(320, Math.round(rawH * totalScale) & ~1);
+    const recW = Math.max(320, Math.round(targetW) & ~1);
+    const recH = Math.max(320, Math.round(targetH) & ~1);
 
     this.isExportRecording = true;
     this.recordingTargetFps = targetFps;
@@ -3321,8 +3347,13 @@ export class MMDStageEngine {
           this.frameId = requestAnimationFrame(tick);
           return;
         }
+        this.lastRenderTickMs =
+          this.lastRenderTickMs > 0
+            ? Math.max(now - targetIntervalMs, this.lastRenderTickMs + targetIntervalMs)
+            : now;
+      } else {
+        this.lastRenderTickMs = now;
       }
-      this.lastRenderTickMs = now;
 
       const rawDt = Math.min((now - this.lastTickMs) / 1000, 0.05);
       this.lastTickMs = now;
@@ -3342,21 +3373,20 @@ export class MMDStageEngine {
           const rw = this.container.clientWidth || window.innerWidth;
           const rh = this.container.clientHeight || window.innerHeight;
           const isPortrait = rh > rw;
-          const minFloor = this.isMobileDevice ? (isPortrait ? 0.94 : 1.00) : isPortrait ? 1.00 : 1.05;
+          const minFloor = this.isMobileDevice ? (isPortrait ? 0.75 : 0.82) : isPortrait ? 0.85 : 0.90;
           const maxCap = this.isMobileDevice
-            ? Math.min(nativeDpr, isPortrait ? 1.30 : 1.55)
+            ? Math.min(nativeDpr, isPortrait ? 1.25 : 1.50)
             : Math.min(nativeDpr, 1.85);
           let nextScale = this.dynamicDprScale;
-          if (avgFrameMs > 17.6 && this.dynamicDprScale > minFloor) {
+          if (avgFrameMs > 20.0 && this.dynamicDprScale > minFloor) {
             nextScale = Math.max(minFloor, +(this.dynamicDprScale - 0.08).toFixed(2));
-          } else if (avgFrameMs < 13.5 && this.dynamicDprScale < maxCap) {
+          } else if (avgFrameMs < 16.0 && this.dynamicDprScale < maxCap) {
             nextScale = Math.min(maxCap, +(this.dynamicDprScale + 0.06).toFixed(2));
           }
           if (Math.abs(nextScale - this.dynamicDprScale) >= 0.04) {
             this.dynamicDprScale = nextScale;
             const targetDpr = this.computeTargetPixelRatio();
             this.renderer.setPixelRatio(targetDpr);
-            this.syncComposerSize(rw, rh, targetDpr);
           }
         }
 
@@ -3375,7 +3405,10 @@ export class MMDStageEngine {
       const activeAudioTrack = audioSyncManager.getActiveTrack();
       const hasExternalAudio = Boolean(activeAudioTrack && !activeAudioTrack.isProcedural);
 
-      if (this.isPlaying && (this.activeVMD || hasCustomCamActive || hasExternalAudio)) {
+      if (
+        this.isPlaying &&
+        (this.activeVMD || this.activeCameraVMD || hasCustomCamActive || hasExternalAudio)
+      ) {
         const dur = this.getEffectiveTimelineDuration(hasCustomCamActive);
         const nextTime = this.currentTime + dt;
         if (this.loopPlayback) {
@@ -3399,9 +3432,31 @@ export class MMDStageEngine {
         this.holdGesture.yawDrive *= driveDecay;
       }
 
+      const activeCamVmd = this.useVMDCamera
+        ? this.activeCameraVMD?.hasCamera
+          ? this.activeCameraVMD
+          : this.activeVMD?.hasCamera
+          ? this.activeVMD
+          : null
+        : null;
+
       // Update Camera & Free Look Orbit Dynamics first so jiggle engine reads current frame look velocity
-      if (this.useVMDCamera && this.activeVMD && this.activeVMD.hasCamera) {
-        evaluateVMDCameraAtTime(this.activeVMD, this.currentTime, this.camera, _camTarget);
+      if (activeCamVmd) {
+        const cfg = this.vmdCameraSettings;
+        const ac = this.activeCharacter;
+        evaluateVMDCameraAtTime(activeCamVmd, this.currentTime, this.camera, _camTarget, {
+          timeOffsetSec: cfg.timeOffsetSec,
+          heightOffsetY: cfg.heightOffsetY,
+          distanceScale: cfg.distanceScale,
+          ...(cfg.followChar && ac
+            ? {
+                anchorX: ac.posX,
+                anchorY: ac.posY,
+                anchorZ: ac.posZ,
+                anchorRotYDeg: ac.rotationY,
+              }
+            : {}),
+        });
       } else if (hasCustomCamActive) {
         const active = this.activeCharacter;
         const center = this.computeLiveStageCenter(_liveCenter);
@@ -3798,6 +3853,34 @@ export class MMDStageEngine {
           );
         }
 
+        // Update blush & smile timers upon touch/tap
+        if (slot.blushTimer > 0) {
+          slot.blushTimer = Math.max(0, slot.blushTimer - rawDt);
+          slot.uniforms.uBlushIntensity.value = THREE.MathUtils.smoothstep(slot.blushTimer, 0, 2.5);
+          if (slot.blushTimer <= 0) {
+            for (const mn of slot.model.morphNames) {
+              if (/照れ|赤面|blush|shy/i.test(mn.toLowerCase())) {
+                slot.morphOverrides.delete(mn);
+              }
+            }
+            this.syncCompiledMorphOverrides(slot);
+          }
+        } else {
+          slot.uniforms.uBlushIntensity.value = 0.0;
+        }
+
+        if (slot.smileTimer > 0) {
+          slot.smileTimer = Math.max(0, slot.smileTimer - rawDt);
+          if (slot.smileTimer <= 0) {
+            for (const mn of slot.model.morphNames) {
+              if (/笑い|smile|happy|にこり/i.test(mn.toLowerCase())) {
+                slot.morphOverrides.delete(mn);
+              }
+            }
+            this.syncCompiledMorphOverrides(slot);
+          }
+        }
+
         // Single clean world matrix sync post-IK so physics engines & hitboxes read exact transforms
         slot.model.root.updateMatrixWorld(true);
         if (!this.physicsFrozen) {
@@ -3859,35 +3942,27 @@ export class MMDStageEngine {
       } else {
         this.hasPrevParentTransform = false;
         // Keep model(s) centered on screen cleanly (works even without Camera Motion Creator)
-        if (this.autoCenterMode !== 'off' && !hasCustomCamActive) {
+        if (this.autoCenterMode !== 'off' && !hasCustomCamActive && !activeCamVmd) {
           const liveCenter = this.computeLiveStageCenter(_liveCenter);
-          if (liveCenter) {
-            if (this.useVMDCamera) {
-              // Even under external VMD Camera, softly keep the model inside the center of the screen
-              _camViewFwd.subVectors(liveCenter, this.camera.position);
-              if (_camViewFwd.lengthSq() > 0.01) {
-                this.camera.lookAt(liveCenter);
-              }
-            } else if (!this.camTransitionActive) {
-              if (!this.hasPrevAutoCenter) {
-                this.prevAutoCenter.copy(liveCenter);
-                this.hasPrevAutoCenter = true;
-              }
-              const dX = liveCenter.x - this.prevAutoCenter.x;
-              const dY = liveCenter.y - this.prevAutoCenter.y;
-              const dZ = liveCenter.z - this.prevAutoCenter.z;
-              if (Math.abs(dX) > 1e-4 || Math.abs(dZ) > 1e-4 || Math.abs(dY) > 1e-4) {
-                this.controls.target.x += dX;
-                this.controls.target.y += dY;
-                this.controls.target.z += dZ;
-                this.camera.position.x += dX;
-                this.camera.position.y += dY;
-                this.camera.position.z += dZ;
-              }
+          if (liveCenter && !this.camTransitionActive) {
+            if (!this.hasPrevAutoCenter) {
               this.prevAutoCenter.copy(liveCenter);
+              this.hasPrevAutoCenter = true;
             }
+            const dX = liveCenter.x - this.prevAutoCenter.x;
+            const dY = liveCenter.y - this.prevAutoCenter.y;
+            const dZ = liveCenter.z - this.prevAutoCenter.z;
+            if (Math.abs(dX) > 1e-4 || Math.abs(dZ) > 1e-4 || Math.abs(dY) > 1e-4) {
+              this.controls.target.x += dX;
+              this.controls.target.y += dY;
+              this.controls.target.z += dZ;
+              this.camera.position.x += dX;
+              this.camera.position.y += dY;
+              this.camera.position.z += dZ;
+            }
+            this.prevAutoCenter.copy(liveCenter);
           }
-        } else if (this.followActiveChar && !this.useVMDCamera && !hasCustomCamActive && this.activeCharacter) {
+        } else if (this.followActiveChar && !activeCamVmd && !hasCustomCamActive && this.activeCharacter) {
           const ac = this.activeCharacter;
           if (!this.hasPrevFollowPos) {
             this.prevFollowPos.set(ac.posX, ac.posY, ac.posZ);
@@ -3947,153 +4022,39 @@ export class MMDStageEngine {
         this.camera.updateProjectionMatrix();
       }
 
-      const sp = this.shadersPlus;
-      const mCfg = sp.models;
-      const sCfg = sp.stage;
-      const mActive = (mCfg.bloomEnabled || mCfg.motionBlurEnabled) && !this.isSoftwareGl;
-      const sActive = (sCfg.bloomEnabled || sCfg.motionBlurEnabled) && !this.isSoftwareGl;
+      this.stageSkybox.update(nowSec, this.camera.position);
+      this.neonLineSystem.update(nowSec);
 
-      if (mActive || sActive) {
-        const quad = this.ensureCompositeQuad();
-        if (!this.mainPipeline) {
-          this.mainPipeline = this.createLayerPipeline(sActive ? sCfg : mCfg);
-        }
-
-        if (mActive && sActive && sameLayerPostSettings(mCfg, sCfg)) {
-          // Fast unified single-pass render when Models & Stage use identical Bloom/Blur parameters
-          this.syncLayerPipelineSettings(this.mainPipeline, mCfg);
-          this.mainPipeline.stageDepthPass.enabled = false;
-          this.mainPipeline.renderPass.clear = true;
-          this.mainPipeline.renderPass.clearColor = null;
-          this.mainPipeline.renderPass.clearAlpha = null;
-          this.mainPipeline.fxaaPass.enabled = true;
-          this.camera.layers.enableAll();
-          this.mainPipeline.composer.renderToScreen = true;
-          this.mainPipeline.composer.render();
-        } else if (mActive && sActive) {
-          // Independent Models + Stage Post-Processing passes (each with its own Bloom & Motion Blur!)
-          if (!this.modelsPipeline) {
-            this.modelsPipeline = this.createLayerPipeline(mCfg);
+      const floorMode = this.stageSettings.floorShaderMode;
+      if (floorMode === 'cyber_pulse' || floorMode === 'disco_wave') {
+        const pulse = 0.72 + 0.38 * Math.sin(nowSec * (floorMode === 'disco_wave' ? 3.4 : 2.1));
+        const inten = this.stageSettings.floorShaderIntensity;
+        if (this.floorMesh.visible) {
+          const fm = this.floorMesh.material as THREE.MeshStandardMaterial;
+          if (floorMode === 'disco_wave') {
+            fm.emissive.setHSL((nowSec * 0.16) % 1, 0.9, 0.45);
           }
-
-          // 1. Render Stage (Layer 1) with Stage's own Bloom/Blur -> blit to canvas
-          this.syncLayerPipelineSettings(this.mainPipeline, sCfg);
-          this.mainPipeline.stageDepthPass.enabled = false;
-          this.mainPipeline.renderPass.clear = true;
-          this.mainPipeline.renderPass.clearColor = null;
-          this.mainPipeline.renderPass.clearAlpha = null;
-          this.mainPipeline.fxaaPass.enabled = true;
-          this.camera.layers.set(1);
-          this.mainPipeline.composer.renderToScreen = false;
-          this.mainPipeline.composer.render();
-
-          const blitMat = quad.material as THREE.ShaderMaterial;
-          blitMat.transparent = false;
-          blitMat.premultipliedAlpha = false;
-          blitMat.blending = THREE.NoBlending;
-          blitMat.uniforms.tDiffuse.value = this.mainPipeline.composer.readBuffer.texture;
-          this.renderer.setRenderTarget(null);
-          this.renderer.clear();
-          quad.render(this.renderer);
-
-          // 2. Render Models (Layer 0) with Stage Depth Occlusion & Models' own Bloom/Blur
-          this.syncLayerPipelineSettings(this.modelsPipeline, mCfg);
-          const savedBg = this.scene.background;
-          const savedFog = this.scene.fog;
-          this.scene.background = null;
-          this.scene.fog = null;
-          this.modelsPipeline.stageDepthPass.enabled = true;
-          this.modelsPipeline.renderPass.clear = false;
-          this.modelsPipeline.renderPass.clearColor = null;
-          this.modelsPipeline.renderPass.clearAlpha = null;
-          this.modelsPipeline.fxaaPass.enabled = false;
-
-          this.camera.layers.set(0);
-          this.modelsPipeline.composer.renderToScreen = false;
-          this.modelsPipeline.composer.render();
-
-          this.scene.background = savedBg;
-          this.scene.fog = savedFog;
-
-          // 3. Premultiplied alpha composite Models over post-processed Stage
-          blitMat.transparent = true;
-          blitMat.premultipliedAlpha = true;
-          blitMat.blending = THREE.NormalBlending;
-          blitMat.uniforms.tDiffuse.value = this.modelsPipeline.composer.readBuffer.texture;
-          this.renderer.setRenderTarget(null);
-          quad.render(this.renderer);
-          this.camera.layers.enableAll();
-        } else if (mActive) {
-          // Models Only: crisp native MSAA Stage + depth-occluded post-processed Models on top
-          this.camera.layers.set(1);
-          this.renderer.setRenderTarget(null);
-          this.renderer.clear();
-          this.renderer.render(this.scene, this.camera);
-
-          this.syncLayerPipelineSettings(this.mainPipeline, mCfg);
-          const savedBg = this.scene.background;
-          const savedFog = this.scene.fog;
-          this.scene.background = null;
-          this.scene.fog = null;
-          this.mainPipeline.stageDepthPass.enabled = true;
-          this.mainPipeline.renderPass.clear = false;
-          this.mainPipeline.renderPass.clearColor = null;
-          this.mainPipeline.renderPass.clearAlpha = null;
-          this.mainPipeline.fxaaPass.enabled = false;
-
-          this.camera.layers.set(0);
-          this.mainPipeline.composer.renderToScreen = false;
-          this.mainPipeline.composer.render();
-
-          this.scene.background = savedBg;
-          this.scene.fog = savedFog;
-
-          const blitMat = quad.material as THREE.ShaderMaterial;
-          blitMat.transparent = true;
-          blitMat.premultipliedAlpha = true;
-          blitMat.blending = THREE.NormalBlending;
-          blitMat.uniforms.tDiffuse.value = this.mainPipeline.composer.readBuffer.texture;
-          this.renderer.setRenderTarget(null);
-          quad.render(this.renderer);
-          this.camera.layers.enableAll();
-        } else {
-          // Stage Only: post-processed Stage + crisp native MSAA Models on top
-          this.syncLayerPipelineSettings(this.mainPipeline, sCfg);
-          this.mainPipeline.stageDepthPass.enabled = false;
-          this.mainPipeline.renderPass.clear = true;
-          this.mainPipeline.renderPass.clearColor = null;
-          this.mainPipeline.renderPass.clearAlpha = null;
-          this.mainPipeline.fxaaPass.enabled = true;
-          this.camera.layers.set(1);
-          this.mainPipeline.composer.renderToScreen = false;
-          this.mainPipeline.composer.render();
-
-          const blitMat = quad.material as THREE.ShaderMaterial;
-          blitMat.transparent = false;
-          blitMat.premultipliedAlpha = false;
-          blitMat.blending = THREE.NoBlending;
-          blitMat.uniforms.tDiffuse.value = this.mainPipeline.composer.readBuffer.texture;
-          this.renderer.setRenderTarget(null);
-          this.renderer.clear();
-          quad.render(this.renderer);
-
-          const savedBg = this.scene.background;
-          const savedFog = this.scene.fog;
-          this.scene.background = null;
-          this.scene.fog = null;
-          this.camera.layers.set(0);
-          this.renderer.autoClear = false;
-          this.renderer.clearDepth();
-          this.renderer.render(this.scene, this.camera);
-          this.renderer.autoClear = true;
-          this.scene.background = savedBg;
-          this.scene.fog = savedFog;
-          this.camera.layers.enableAll();
+          fm.emissiveIntensity = THREE.MathUtils.clamp((0.28 + 0.48 * inten) * pulse, 0, 3);
         }
-      } else {
-        this.camera.layers.enableAll();
-        this.renderer.render(this.scene, this.camera);
+        if (this.customStage && this.customStage.visible) {
+          for (const m of this.customStage.materials) {
+            if (!(m as THREE.MeshStandardMaterial).isMeshStandardMaterial) continue;
+            const std = m as THREE.MeshStandardMaterial;
+            if (!std.userData.__isFloorMat) continue;
+            const baseE =
+              typeof std.userData.__origEmissiveIntensity === 'number'
+                ? std.userData.__origEmissiveIntensity
+                : 0.4;
+            if (floorMode === 'disco_wave') {
+              std.emissive.setHSL((nowSec * 0.16) % 1, 0.85, 0.48);
+            }
+            std.emissiveIntensity = THREE.MathUtils.clamp((Math.max(baseE, 0.25) + 0.45 * inten) * pulse, 0, 3);
+          }
+        }
       }
+
+      this.camera.layers.enableAll();
+      this.renderer.render(this.scene, this.camera);
 
       if (this.isExportRecording && this.activeRecordTrack?.requestFrame) {
         if (this.recordingTargetFps >= 60 || this.recordingFrameSkip) {
@@ -4137,7 +4098,6 @@ export class MMDStageEngine {
     const targetDpr = this.computeTargetPixelRatio();
     this.renderer.setPixelRatio(targetDpr);
     this.renderer.setSize(w, h);
-    this.syncComposerSize(w, h, targetDpr);
   };
 
   dispose() {
@@ -4169,14 +4129,12 @@ export class MMDStageEngine {
       disposeStage(this.customStage, this.scene);
       this.customStage = null;
     }
+    this.stageSkybox.dispose();
+    this.neonLineSystem.dispose();
+    this.stageEnvRT?.dispose();
     this.contactShadowTex.dispose();
     this.activeCharRing.geometry.dispose();
     (this.activeCharRing.material as THREE.Material).dispose();
-    this.compositeQuad?.dispose();
-    this.disposeLayerPipeline(this.mainPipeline);
-    this.disposeLayerPipeline(this.modelsPipeline);
-    this.mainPipeline = null;
-    this.modelsPipeline = null;
     audioSyncManager.stopProceduralGroove();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {

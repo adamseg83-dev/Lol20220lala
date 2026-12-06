@@ -50,12 +50,7 @@ export const BonesLagModal: React.FC<BonesLagModalProps> = React.memo((props) =>
         : 'ok';
   const drawSeverity: LagCard['severity'] =
     stats.drawCalls > 65 ? 'hot' : stats.drawCalls > 32 ? 'warn' : 'ok';
-  const shaderHeavy =
-    stats.shaderId === 'rtx_studio' ||
-    stats.shaderId === 'wet_clearcoat' ||
-    stats.shaderId === 'ue5_pbr' ||
-    stats.shaderId === 'bodycam' ||
-    stats.shaderId === 'dlss5';
+  const shaderHeavy = stats.shaderId === 'metallic';
 
   const lagReasons: LagCard[] = [
     {
@@ -100,8 +95,8 @@ export const BonesLagModal: React.FC<BonesLagModalProps> = React.memo((props) =>
       severity: stats.perfMode === 'native_max' || shaderHeavy ? 'warn' : 'ok',
       metricText: `DPR ${stats.pixelRatio}x · Shader: ${stats.shaderId}`,
       explanation:
-        'High-DPI mobile screens (Native Max) push up to 4x as many fragments per frame. Heavy shaders (UE5 PBR, RTX Studio, Clearcoat, Bodycam) compute BRDF + reflection + micro-AO on every pixel.',
-      tip: 'Use G96 60FPS mode so DPR adapts automatically, or switch to Simple Anime / Toon shader for 2x fragment speed.',
+        'High-DPI mobile screens (Native Max) push up to 4x as many fragments per frame. Metallic PBR calculates extra GGX reflections per pixel, and Simple Anime outlines add a silhouette pass.',
+      tip: 'Use G96 60FPS mode so DPR adapts automatically, or use Simple Anime shader with Black Outlines OFF for maximum fragment speed.',
     },
     {
       id: 'browser',
